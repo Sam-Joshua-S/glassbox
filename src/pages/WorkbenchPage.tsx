@@ -1,0 +1,884 @@
+import React, { useEffect, useState } from "react";
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Eye,
+  Lightbulb,
+  Loader2,
+  Lock,
+  Play,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+  XCircle,
+} from "lucide-react";
+import { FREE_PLAYABLE_PROBLEMS, PROBLEMS, getProblemById, type Problem, type ProblemDetails, type ProblemIndexEntry } from "../data/problems";
+import { PROBLEM_DETAILS } from "../data/problemDetails";
+
+function withDetails(entry: ProblemIndexEntry): Problem {
+  const details: Partial<ProblemDetails> = PROBLEM_DETAILS[entry.id] ?? {};
+  return { ...details, ...entry, description: details.description ?? "" };
+}
+import {
+  usePyodideRunner,
+  type ExecutionResult,
+} from "../worker/usePyodideRunner";
+import {
+  AttentionHeatmap,
+  AttributionGraphView,
+  AttributionView,
+  LogitLensStrip,
+} from "../components/Visualizers";
+import { AppLink } from "../components/AppLink";
+import { AcceptedModal } from "../components/AcceptedModal";
+import { trackEvent } from "../lib/telemetry";
+
+function ProGateTracker({ problemId }: { problemId: string }) {
+  useEffect(() => {
+    trackEvent("pro_gate_hit", {
+      pagePath: `/workbench/${problemId}`,
+      problemId,
+    });
+  }, [problemId]);
+  return null;
+}
+import {
+  getDailyChallenge,
+  playAcceptedChime,
+  type ProgressState,
+  type SolveOutcome,
+} from "../lib/progress";
+import type { PlanCheckoutKey } from "../config/billing";
+
+const DRAFT_PREFIX = "glassbox_draft_v1_";
+const QUICKSTART_DISMISSED_KEY = "glassbox_quickstart_dismissed_v1";
+
+type BottomTab = "tests" | "graph" | "attention" | "lens" | "attribution";
+
+export function WorkbenchPage({
+  problemId,
+  progress,
+  isSignedIn = false,
+  onSelectProblem,
+  onNavigate,
+  onRecordAttempt,
+  onRecordSolve,
+  onToggleSound,
+  onOpenCheckout,
+  onOpenAuth,
+}: {
+  problemId: string;
+  progress: ProgressState;
+  isSignedIn?: boolean;
+  onSelectProblem: (id: string) => void;
+  onNavigate: (path: string) => void;
+  onRecordAttempt: (problemId: string) => void;
+  onRecordSolve: (problem: Problem, runtimeMs: number, hintsUsed: number) => SolveOutcome;
+  onToggleSound: () => void;
+  onOpenCheckout: (plan: PlanCheckoutKey, problemTitle?: string) => void;
+  onOpenAuth?: (mode?: "signin" | "signup") => void;
+}) {
+  const requestedMeta = getProblemById(problemId);
+  const requested: Problem | undefined = requestedMeta ? withDetails(requestedMeta) : undefined;
+
+  if (!requested) {
+    return (
+      <div className="py-16 max-w-xl mx-auto text-center space-y-5">
+        <div className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-surface-1 px-3 py-1 text-xs font-mono text-slate-400">
+          404 · LAB NOT FOUND
+        </div>
+        <h1 className="text-2xl font-bold text-slate-50">Challenge #{problemId} not found</h1>
+        <p className="text-sm text-slate-400">
+          That problem ID isn&apos;t in the Glassbox catalog. Pick any of our 20 interactive mechanistic interpretability labs below.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <AppLink
+            href="/workbench/01"
+            onNavigate={onNavigate}
+            className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-5 py-2.5 text-sm transition"
+          >
+            Start Lab #01
+          </AppLink>
+          <AppLink
+            href="/problems"
+            onNavigate={onNavigate}
+            className="rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 text-slate-100 font-medium px-4 py-2.5 text-sm transition"
+          >
+            Browse All {PROBLEMS.length} Problems
+          </AppLink>
+        </div>
+      </div>
+    );
+  }
+
+  // Smart Unlock Gate: 7 advanced labs unlock 100% free with a Glassbox account
+  if (requested.tier === "pro" && !isSignedIn) {
+    return (
+      <div className="py-12 max-w-2xl mx-auto">
+        <ProGateTracker problemId={requested.id} />
+        <div className="rounded-2xl border border-emerald-500/35 bg-surface-1 p-8 space-y-5">
+          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-mono text-emerald-300">
+            <Sparkles className="h-3.5 w-3.5" />
+            FREE ACCOUNT LAB · #{requested.id} · {requested.track} · {requested.difficulty}
+          </div>
+          <h1 className="text-2xl font-bold text-slate-50">{requested.title}</h1>
+          <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+            {requested.description.split("\n\n")[0]}
+          </p>
+          <div className="rounded-lg border border-slate-800 bg-surface-0 px-4 py-3 text-xs font-mono text-slate-400">
+            Grader: <span className="text-slate-200">{requested.graderSummary}</span>
+          </div>
+          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] px-4 py-3 text-xs text-slate-300">
+            <strong className="text-emerald-300">Unlock free with a Glassbox account:</strong> Sign in with email (magic link or password) to unlock all 7 advanced labs (#08, #09, #11–#13, #15, #16) immediately and sync your XP &amp; streaks across devices.
+          </div>
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => onOpenAuth?.("signup")}
+              className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-5 py-2.5 text-sm transition"
+            >
+              Sign In / Create Free Account
+            </button>
+            <AppLink
+              href="/workbench/01"
+              onNavigate={onNavigate}
+              className="rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 text-slate-100 font-medium px-4 py-2.5 text-sm transition"
+            >
+              Try Guest-Free Lab #01
+            </AppLink>
+            <AppLink
+              href="/problems"
+              onNavigate={onNavigate}
+              className="text-xs font-mono text-slate-400 hover:text-slate-200 px-2"
+            >
+              ← All {PROBLEMS.length} Problems
+            </AppLink>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <WorkbenchInner
+      key={requested.id}
+      problem={requested}
+      progress={progress}
+      onSelectProblem={onSelectProblem}
+      onNavigate={onNavigate}
+      onRecordAttempt={onRecordAttempt}
+      onRecordSolve={onRecordSolve}
+      onToggleSound={onToggleSound}
+      onOpenCheckout={onOpenCheckout}
+    />
+  );
+}
+
+function WorkbenchInner({
+  problem,
+  progress,
+  onSelectProblem,
+  onNavigate,
+  onRecordAttempt,
+  onRecordSolve,
+  onToggleSound,
+  onOpenCheckout,
+}: {
+  problem: Problem;
+  progress: ProgressState;
+  onSelectProblem: (id: string) => void;
+  onNavigate: (path: string) => void;
+  onRecordAttempt: (problemId: string) => void;
+  onRecordSolve: (problem: Problem, runtimeMs: number, hintsUsed: number) => SolveOutcome;
+  onToggleSound: () => void;
+  onOpenCheckout: (plan: PlanCheckoutKey, problemTitle?: string) => void;
+}) {
+  const solvedIds = Object.keys(progress.solved);
+  const isSolved = solvedIds.includes(problem.id);
+  const daily = getDailyChallenge();
+  const isDailyToday = daily.problem.id === problem.id;
+
+  const [code, setCode] = useState<string>(() => {
+    const saved = localStorage.getItem(DRAFT_PREFIX + problem.id);
+    return saved ?? problem.starterCode ?? "";
+  });
+  const [hintsRevealed, setHintsRevealed] = useState(0);
+  const [showRef, setShowRef] = useState(false);
+  const [result, setResult] = useState<ExecutionResult | null>(null);
+  const [bottomTab, setBottomTab] = useState<BottomTab>("tests");
+  const [copiedCard, setCopiedCard] = useState(false);
+  const [quickstartDismissed, setQuickstartDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(QUICKSTART_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [acceptedOutcome, setAcceptedOutcome] = useState<{
+    outcome: SolveOutcome;
+    runtimeMs: number;
+  } | null>(null);
+
+  const { workerState, statusMessage, warmup, execute } = usePyodideRunner();
+
+  useEffect(() => {
+    warmup();
+  }, [warmup]);
+
+  useEffect(() => {
+    const saved = localStorage.getItem(DRAFT_PREFIX + problem.id);
+    setCode(saved ?? problem.starterCode ?? "");
+    setResult(null);
+    setHintsRevealed(0);
+    setShowRef(false);
+    setBottomTab("tests");
+    setAcceptedOutcome(null);
+    trackEvent("problem_open", {
+      pagePath: `/workbench/${problem.id}`,
+      problemId: problem.id,
+      metadata: { track: problem.track, difficulty: problem.difficulty },
+    });
+  }, [problem.id, problem.starterCode, problem.track, problem.difficulty]);
+
+  const handleCodeChange = (next: string) => {
+    setCode(next);
+    localStorage.setItem(DRAFT_PREFIX + problem.id, next);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (!isBusy) {
+        void handleRun(e.shiftKey ? "submit" : "run");
+      }
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = code.slice(0, start) + "    " + code.slice(end);
+      handleCodeChange(next);
+      requestAnimationFrame(() => {
+        el.selectionStart = el.selectionEnd = start + 4;
+      });
+    }
+  };
+
+  const dismissQuickstart = () => {
+    setQuickstartDismissed(true);
+    try {
+      localStorage.setItem(QUICKSTART_DISMISSED_KEY, "1");
+    } catch {
+      // ignore storage restrictions
+    }
+  };
+
+  const handleRun = async (mode: "run" | "submit") => {
+    setBottomTab("tests");
+    const res = await execute(problem.id, code, mode);
+    setResult(res);
+    trackEvent("code_run", {
+      pagePath: `/workbench/${problem.id}`,
+      problemId: problem.id,
+      metadata: { mode, passed: res.passed, runtime_ms: Math.round(res.runtime_ms) },
+    });
+    if (mode === "submit") {
+      if (res.passed) {
+        const outcome = onRecordSolve(problem, Math.round(res.runtime_ms), hintsRevealed);
+        trackEvent("problem_accepted", {
+          pagePath: `/workbench/${problem.id}`,
+          problemId: problem.id,
+          metadata: {
+            hints_used: hintsRevealed,
+            runtime_ms: Math.round(res.runtime_ms),
+            xp_gained: outcome.xpBreakdown.total, first_solve: outcome.xpBreakdown.total > 0,
+          },
+        });
+        playAcceptedChime(progress.soundEnabled);
+        setAcceptedOutcome({ outcome, runtimeMs: Math.round(res.runtime_ms) });
+      } else {
+        onRecordAttempt(problem.id);
+      }
+    }
+  };
+
+  const handleReset = () => {
+    const starter = problem.starterCode ?? "";
+    setCode(starter);
+    localStorage.removeItem(DRAFT_PREFIX + problem.id);
+  };
+
+  const handleLoadRef = () => {
+    if (!problem.referenceSolution) return;
+    handleCodeChange(problem.referenceSolution);
+  };
+
+  const handleCopySolvedCard = async () => {
+    const runtime = result?.runtime_ms ? ` in ${Math.round(result.runtime_ms)}ms` : "";
+    const cardText = `Solved Glassbox #${problem.id}: ${problem.title} (${problem.track} · ${problem.difficulty})${runtime} — verified in-browser with Pyodide + NumPy hooks. https://glassbox-psi.vercel.app/workbench/${problem.id}`;
+    try {
+      await navigator.clipboard.writeText(cardText);
+      setCopiedCard(true);
+      setTimeout(() => setCopiedCard(false), 2200);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const isBusy = workerState === "loading" || workerState === "running";
+  const lineCount = Math.max(12, code.split("\n").length);
+  const ladder = problem.hintLadder ?? [];
+
+  return (
+    <div className="py-4 space-y-4">
+      {/* Top Action Bar */}
+      <div className="rounded-xl border border-slate-800 bg-surface-1 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={problem.id}
+            onChange={(e) => onSelectProblem(e.target.value)}
+            aria-label="Select challenge"
+            className="rounded-lg border border-slate-700 bg-surface-0 px-3 py-1.5 text-sm font-medium text-slate-100 focus:outline-none focus:border-emerald-500"
+          >
+            {FREE_PLAYABLE_PROBLEMS.map((p) => (
+              <option key={p.id} value={p.id}>
+                #{p.id} {p.title} {solvedIds.includes(p.id) ? "✓" : ""}
+              </option>
+            ))}
+          </select>
+
+          <span
+            className={`font-mono text-xs px-2 py-0.5 rounded-full border ${
+              problem.difficulty === "Easy"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+            }`}
+          >
+            {problem.difficulty}
+          </span>
+
+          <span className="font-mono text-xs px-2 py-0.5 rounded-full border border-slate-700 bg-surface-0 text-slate-300">
+            +{problem.xpReward} XP
+          </span>
+
+          {isDailyToday && (
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/15 text-amber-300 font-semibold">
+              DAILY +50 XP
+            </span>
+          )}
+
+          {isSolved && (
+            <span className="inline-flex items-center gap-1 text-xs font-mono text-emerald-400">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Solved
+            </span>
+          )}
+
+          <div className="flex items-center gap-2 text-xs font-mono text-slate-400 sm:pl-2 sm:border-l sm:border-slate-800">
+            <span
+              className={`h-2 w-2 rounded-full shrink-0 ${
+                workerState === "ready"
+                  ? "bg-emerald-400"
+                  : workerState === "loading" || workerState === "running"
+                  ? "bg-amber-400 animate-pulse"
+                  : workerState === "error"
+                  ? "bg-rose-400"
+                  : "bg-slate-500"
+              }`}
+            />
+            <span className="truncate max-w-[210px]">{statusMessage}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleSound}
+            title={progress.soundEnabled ? "Mute Accepted chime" : "Enable Accepted chime"}
+            aria-label={progress.soundEnabled ? "Mute Accepted chime" : "Enable Accepted chime"}
+            className="rounded-lg border border-slate-700 bg-surface-0 hover:bg-surface-2 text-slate-300 p-2 transition"
+          >
+            {progress.soundEnabled ? (
+              <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+            )}
+          </button>
+
+          {isSolved && (
+            <button
+              type="button"
+              onClick={handleCopySolvedCard}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 px-3 py-1.5 text-xs font-medium transition"
+            >
+              {copiedCard ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {copiedCard ? "Copied!" : "Share Card"}
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => handleRun("run")}
+            title="Run visible tests (⌘/Ctrl + Enter)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 disabled:opacity-50 text-slate-100 px-3.5 py-1.5 text-xs font-medium transition"
+          >
+            {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            Run Visible
+            <kbd className="hidden sm:inline rounded bg-surface-0/80 border border-slate-700/80 px-1 py-0.5 text-[10px] font-mono text-slate-400">
+              ⌘↵
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => handleRun("submit")}
+            title="Submit for hidden tests & XP (⌘/Ctrl + Shift + Enter)"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold px-4 py-1.5 text-xs transition"
+          >
+            {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            Submit
+          </button>
+        </div>
+      </div>
+
+      {/* 60-Second First-Win Quick-Start Strip (first-time visitors only) */}
+      {solvedIds.length === 0 && !quickstartDismissed && (
+        <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-300">
+            <span className="font-mono font-semibold text-emerald-300">60s FIRST WIN:</span>
+            <span>
+              <strong className="text-slate-100">1.</strong> Edit <code className="font-mono text-emerald-300">solution.py</code>
+            </span>
+            <span>
+              <strong className="text-slate-100">2.</strong> Press{" "}
+              <kbd className="rounded bg-surface-0 border border-slate-700 px-1 py-0.5 text-[10px] font-mono text-slate-200">
+                ⌘↵
+              </kbd>{" "}
+              to test in-browser
+            </span>
+            <span>
+              <strong className="text-slate-100">3.</strong> Hit <strong className="text-emerald-300">Submit</strong> to unlock +{problem.xpReward} XP &amp; live visualizers
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissQuickstart}
+            aria-label="Dismiss quick-start guide"
+            className="rounded p-1 text-slate-400 hover:bg-surface-2 hover:text-slate-100 transition"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Split Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Left: Spec, Model Card, 3-Tier Hint Ladder, Editorial Solution */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-surface-1 p-5 space-y-4">
+            <div className="space-y-1">
+              <div className="font-mono text-xs text-emerald-400">
+                #{problem.id} · {problem.track}
+              </div>
+              <h1 className="text-xl font-bold text-slate-50">{problem.title}</h1>
+            </div>
+
+            <div className="space-y-2.5 text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+              {problem.description}
+            </div>
+
+            {problem.signature && (
+              <div className="rounded-lg border border-slate-800 bg-surface-0 px-3.5 py-2.5 font-mono text-xs text-sky-300 overflow-x-auto">
+                {problem.signature}
+              </div>
+            )}
+
+            {problem.modelCard && (
+              <div className="rounded-lg border border-slate-800 bg-surface-0 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs font-mono">
+                  <span className="text-slate-400">MICRO-TRANSFORMER</span>
+                  <span className="text-emerald-300">{problem.modelCard.name}</span>
+                </div>
+                <div className="grid grid-cols-4 gap-2 text-center font-mono text-xs">
+                  <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                    <div className="text-[10px] text-slate-500">LAYERS</div>
+                    <div className="text-slate-200">{problem.modelCard.nLayers}</div>
+                  </div>
+                  <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                    <div className="text-[10px] text-slate-500">HEADS</div>
+                    <div className="text-slate-200">{problem.modelCard.nHeads}</div>
+                  </div>
+                  <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                    <div className="text-[10px] text-slate-500">D_MODEL</div>
+                    <div className="text-slate-200">{problem.modelCard.dModel}</div>
+                  </div>
+                  <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                    <div className="text-[10px] text-slate-500">VOCAB</div>
+                    <div className="text-slate-200">{problem.modelCard.vocabSize}</div>
+                  </div>
+                </div>
+                <div className="text-[11px] font-mono text-slate-400 truncate">
+                  Prompt: <span className="text-slate-200">{problem.modelCard.samplePrompt}</span>
+                </div>
+              </div>
+            )}
+
+            {problem.examples && problem.examples.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-mono uppercase tracking-wider text-slate-400">
+                  Example
+                </div>
+                {problem.examples.map((ex, i) => (
+                  <div
+                    key={i}
+                    className="rounded-lg border border-slate-800 bg-surface-0 p-3 space-y-1.5 text-xs font-mono"
+                  >
+                    <div>
+                      <span className="text-slate-500">In: </span>
+                      <span className="text-slate-200">{ex.input}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Out: </span>
+                      <span className="text-emerald-300">{ex.output}</span>
+                    </div>
+                    {ex.explanation && (
+                      <p className="text-slate-400 font-sans pt-1 leading-relaxed">
+                        {ex.explanation}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3-Tier Progressive Hint Ladder */}
+          {ladder.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
+              <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-800/80">
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-200">
+                  <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
+                  3-Tier Progressive Hint Ladder
+                </span>
+                <span
+                  className={`font-mono text-[11px] ${
+                    hintsRevealed === 0 ? "text-emerald-400" : "text-slate-400"
+                  }`}
+                >
+                  {hintsRevealed === 0
+                    ? "+25 XP No-Hint Bonus active"
+                    : `${hintsRevealed}/${ladder.length} revealed`}
+                </span>
+              </div>
+
+              <div className="p-3.5 space-y-2.5">
+                {ladder.slice(0, hintsRevealed).map((step) => (
+                  <div
+                    key={step.tier}
+                    className="rounded-lg border border-amber-500/25 bg-amber-500/[0.05] p-3 space-y-1"
+                  >
+                    <div className="text-[11px] font-mono text-amber-300 font-semibold">
+                      Tier {step.tier} · {step.label}
+                    </div>
+                    <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap font-mono">
+                      {step.text}
+                    </p>
+                  </div>
+                ))}
+
+                {hintsRevealed < ladder.length ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextTier = Math.min(ladder.length, hintsRevealed + 1);
+                      setHintsRevealed(nextTier);
+                      trackEvent("hint_used", {
+                        pagePath: `/workbench/${problem.id}`,
+                        problemId: problem.id,
+                        metadata: { tier: nextTier },
+                      });
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-surface-0 hover:bg-surface-2 px-3 py-2 text-xs font-mono text-amber-300 transition text-left flex items-center justify-between"
+                  >
+                    <span>
+                      Reveal Tier {hintsRevealed + 1}: {ladder[hintsRevealed].label}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <div className="text-[11px] font-mono text-slate-500">
+                    All 3 hint tiers revealed.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Deliberate Editorial Solution Opt-In */}
+          {problem.referenceSolution && (
+            <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowRef((v) => !v)}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-medium text-slate-300 hover:bg-surface-2/60 transition"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Eye className="h-3.5 w-3.5 text-sky-400" />
+                  View Editorial Solution
+                </span>
+                {showRef ? (
+                  <ChevronDown className="h-4 w-4 text-slate-400" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                )}
+              </button>
+              {showRef && (
+                <div className="border-t border-slate-800 p-3.5 space-y-2.5">
+                  <pre className="text-xs text-slate-200 overflow-x-auto leading-relaxed">
+                    {problem.referenceSolution}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={handleLoadRef}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 px-3 py-1.5 text-xs font-medium transition"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Load Editorial into Editor
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Code Editor + Bottom Tabs */}
+        <div className="order-first lg:order-none lg:col-span-7 space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2 bg-surface-2/60 text-xs">
+              <div className="flex items-center gap-2 font-mono text-slate-300">
+                <Code2 className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="text-emerald-400">solution.py</span>
+                <span className="text-slate-600">·</span>
+                <span className="text-slate-500">Python 3.12 + NumPy</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 transition"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset Starter
+              </button>
+            </div>
+
+            <div className="flex bg-[#0b0e14] min-h-[290px]">
+              <div
+                aria-hidden="true"
+                className="select-none py-3.5 px-3 text-right font-mono text-xs leading-6 text-slate-600 border-r border-slate-800/80 bg-surface-0/50"
+              >
+                {Array.from({ length: lineCount }).map((_, idx) => (
+                  <div key={idx}>{idx + 1}</div>
+                ))}
+              </div>
+              <textarea
+                value={code}
+                onChange={(e) => handleCodeChange(e.target.value)}
+                onKeyDown={handleKeyDown}
+                spellCheck={false}
+                aria-label="Python solution editor"
+                className="code-editor flex-1 bg-transparent p-3.5 text-xs sm:text-[13px] leading-6 text-slate-100 focus:outline-none resize-y min-h-[290px]"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 bg-surface-2/60">
+              <div className="flex flex-wrap items-center gap-1 text-xs">
+                {(
+                  [
+                    { id: "tests", label: "Tests & Output" },
+                    ...(result?.telemetry?.attributionGraph || problem.track === "Tracing"
+                      ? [{ id: "graph" as const, label: "Attribution Graph" }]
+                      : []),
+                    { id: "attention", label: "Attention Heatmap" },
+                    { id: "lens", label: "Logit Lens" },
+                    { id: "attribution", label: "Attribution / Patching" },
+                  ] as { id: BottomTab; label: string }[]
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setBottomTab(t.id)}
+                    className={`px-3 py-1.5 rounded-md font-medium transition ${
+                      bottomTab === t.id
+                        ? "bg-slate-800 text-slate-100"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              {result && (
+                <span className="font-mono text-xs text-slate-400 px-2">
+                  {result.runtime_ms.toFixed(1)} ms
+                </span>
+              )}
+            </div>
+
+            <div className="p-4 min-h-[220px]">
+              {!result ? (
+                <div className="h-44 flex flex-col items-center justify-center text-center space-y-2 text-slate-500">
+                  <Play className="h-6 w-6 text-slate-600" />
+                  <p className="text-sm text-slate-400">
+                    Click <span className="text-slate-200 font-medium">Run Visible</span> or{" "}
+                    <span className="text-emerald-400 font-medium">Submit</span> to execute in-browser.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Live attention matrices, logit lens strips, and attribution grids populate automatically after each run.
+                  </p>
+                </div>
+              ) : bottomTab === "tests" ? (
+                <div className="space-y-4">
+                  <div
+                    className={`rounded-lg border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium ${
+                      result.passed
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {result.passed ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <XCircle className="h-4 w-4 shrink-0" />
+                      )}
+                      {result.passed
+                        ? result.mode === "submit"
+                          ? "Accepted — All visible & hidden causal tests passed!"
+                          : "Visible tests passed! Submit now to verify hidden tests & earn XP."
+                        : "Failed — inspect test feedback or traceback below."}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {result.passed && result.mode === "run" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleRun("submit")}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold px-3 py-1 text-xs transition"
+                        >
+                          <Send className="h-3 w-3" />
+                          Submit Now
+                        </button>
+                      )}
+                      <span className="font-mono">{result.mode.toUpperCase()}</span>
+                    </div>
+                  </div>
+
+                  {result.tests.length > 0 && (
+                    <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-surface-0 overflow-hidden">
+                      {result.tests.map((tc, i) => (
+                        <div
+                          key={i}
+                          className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2">
+                            {tc.passed ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-rose-400 shrink-0" />
+                            )}
+                            <span className="text-slate-200 font-medium">{tc.name}</span>
+                            <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-surface-2 text-slate-400">
+                              {tc.scope}
+                            </span>
+                          </div>
+                          <span className="font-mono text-slate-400">{tc.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {result.stdout && (
+                    <div className="space-y-1">
+                      <div className="text-xs font-mono text-slate-400">stdout</div>
+                      <pre className="rounded-lg border border-slate-800 bg-surface-0 p-3 text-xs text-slate-200 overflow-x-auto">
+                        {result.stdout}
+                      </pre>
+                    </div>
+                  )}
+
+                  {result.error && (
+                    <div className="space-y-1">
+                      <div className="text-xs font-mono text-rose-400">Traceback / Error</div>
+                      <pre className="rounded-lg border border-rose-500/30 bg-rose-950/30 p-3 text-xs text-rose-200 overflow-x-auto whitespace-pre-wrap">
+                        {result.error}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              ) : bottomTab === "graph" ? (
+                result.telemetry?.attributionGraph ? (
+                  <AttributionGraphView data={result.telemetry.attributionGraph} />
+                ) : (
+                  <div className="text-xs text-slate-400">
+                    Run a Circuit Tracing or Production Monitor challenge (#17–#20) to render the interactive Attribution Graph.
+                  </div>
+                )
+              ) : bottomTab === "attention" ? (
+                result.telemetry ? (
+                  <AttentionHeatmap
+                    tokens={result.telemetry.tokens}
+                    attention={result.telemetry.attention}
+                  />
+                ) : (
+                  <div className="text-xs text-slate-400">
+                    Fix syntax/runtime errors to generate attention telemetry.
+                  </div>
+                )
+              ) : bottomTab === "lens" ? (
+                result.telemetry ? (
+                  <LogitLensStrip rows={result.telemetry.logitLens} />
+                ) : (
+                  <div className="text-xs text-slate-400">
+                    Fix syntax/runtime errors to generate logit lens telemetry.
+                  </div>
+                )
+              ) : result.telemetry ? (
+                <AttributionView data={result.telemetry.attribution} />
+              ) : (
+                <div className="text-xs text-slate-400">
+                  Fix syntax/runtime errors to generate attribution telemetry.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Accepted Celebration Modal */}
+      {acceptedOutcome && (
+        <AcceptedModal
+          problem={problem}
+          outcome={acceptedOutcome.outcome}
+          runtimeMs={acceptedOutcome.runtimeMs}
+          onClose={() => setAcceptedOutcome(null)}
+          onNextProblem={(nextId) => {
+            setAcceptedOutcome(null);
+            onSelectProblem(nextId);
+          }}
+        />
+      )}
+    </div>
+  );
+}

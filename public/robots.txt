@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://glassbox-psi.vercel.app/sitemap.xml
