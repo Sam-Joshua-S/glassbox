@@ -2226,3 +2226,1168 @@ def load_pro_model(name: str) -> MicroTransformer:
     m = builders[name]()
     _PRO_MODEL_CACHE[name] = m
     return m
+
+
+# ===========================================================================
+# MODULE 6: Model Diffing & Surgical Editing (#21-#24)
+# ===========================================================================
+
+def _random_orthogonal(rng: np.random.Generator, d: int) -> np.ndarray:
+    """Return a deterministic Haar-like orthogonal matrix Q (Q @ Q.T = I)."""
+    A = rng.standard_normal((d, d))
+    Q, R = np.linalg.qr(A)
+    signs = np.sign(np.diag(R))
+    signs[signs == 0] = 1.0
+    return Q * signs
+
+
+# ===========================================================================
+# #21 — Tuned Lens & Residual Drift
+# ===========================================================================
+
+_TUNED_LENS_CACHE: Dict[str, Dict[str, object]] = {}
+
+
+def get_tuned_lens_dataset(split: str = "visible") -> Dict[str, object]:
+    """Generate a rotated-subspace multi-layer residual stream dataset.
+
+    Intermediate layers already encode the target token in latent space, but
+    each layer stores it in a layer-specific rotated and shifted coordinate
+    basis: h_l = (z_l - mu_l) @ Q_l.T + eps. Raw Logit Lens therefore suffers
+    high KL divergence and poor target token rank, whereas fitting per-layer
+    affine translators (A_l, b_l) recovers the final unembedding alignment.
+    """
+    if split in _TUNED_LENS_CACHE:
+        return _TUNED_LENS_CACHE[split]
+
+    if split == "visible":
+        seed = 2101
+        n_layers = 4
+        d_model = 16
+        n_train = 180
+        n_test = 60
+        vocab = [
+            "Paris", "Tokyo", "London", "Rome", "Berlin", "Cairo", "Seoul", "Madrid",
+            "Ottawa", "Vienna", "Lisbon", "Athens", "Dublin", "Prague", "Warsaw", "Oslo",
+        ]
+        layer_scales = [0.68, 0.84, 0.95, 1.00]
+        layer_noise = [0.16, 0.11, 0.06, 0.00]
+        showcase_tokens = ["<bos>", "The", "capital", "of", "Japan", "is"]
+        showcase_target_id = 1  # Tokyo
+    elif split == "hidden":
+        seed = 2199
+        n_layers = 5
+        d_model = 20
+        n_train = 220
+        n_test = 80
+        vocab = [
+            "copper", "iron", "gold", "silver", "zinc", "nickel", "cobalt", "tin",
+            "lead", "mercury", "carbon", "silicon", "boron", "sulfur", "argon", "neon",
+            "helium", "sodium", "lithium", "calcium",
+        ]
+        layer_scales = [0.62, 0.76, 0.88, 0.96, 1.00]
+        layer_noise = [0.18, 0.13, 0.09, 0.05, 0.00]
+        showcase_tokens = ["<bos>", "Chemical", "symbol", "Au", "denotes"]
+        showcase_target_id = 2  # gold
+    else:
+        raise ValueError(f"Unknown tuned-lens split '{split}'")
+
+    rng = np.random.default_rng(seed)
+    d_vocab = len(vocab)
+
+    # Well-conditioned unembedding matrix W_U: (d_model, d_vocab)
+    # Orthogonal columns when d_vocab <= d_model so tokens are cleanly separated.
+    Q_vocab = _random_orthogonal(rng, max(d_model, d_vocab))
+    W_U = Q_vocab[:d_model, :d_vocab] * 2.4
+    b_U = rng.normal(0.0, 0.12, size=(d_vocab,))
+
+    # Layer-specific rotations (non-trivial drift for l < n_layers - 1, identity at final layer)
+    rotations: List[np.ndarray] = []
+    shifts: List[np.ndarray] = []
+    for lyr in range(n_layers):
+        if lyr == n_layers - 1:
+            rotations.append(np.eye(d_model, dtype=np.float64))
+            shifts.append(np.zeros(d_model, dtype=np.float64))
+        else:
+            rotations.append(_random_orthogonal(rng, d_model))
+            shifts.append(rng.normal(0.0, 0.9, size=(d_model,)))
+
+    def _sample_split(n_samples: int, force_first_target: int | None = None) -> Tuple[np.ndarray, np.ndarray]:
+        target_ids = rng.integers(0, d_vocab, size=(n_samples,))
+        if force_first_target is not None:
+            target_ids[0] = force_first_target
+
+        # Final-layer clean residuals aligned with W_U[:, target_id] + subtle distractor
+        h_final = np.zeros((n_samples, d_model), dtype=np.float64)
+        for i in range(n_samples):
+            t_id = int(target_ids[i])
+            distractor = (t_id + int(rng.integers(1, d_vocab))) % d_vocab
+            h_final[i] = (
+                2.2 * W_U[:, t_id]
+                + 0.45 * W_U[:, distractor]
+                + rng.normal(0.0, 0.18, size=(d_model,))
+            )
+
+        residuals = np.zeros((n_samples, n_layers, d_model), dtype=np.float64)
+        for lyr in range(n_layers):
+            if lyr == n_layers - 1:
+                residuals[:, lyr, :] = h_final
+            else:
+                z_l = layer_scales[lyr] * h_final + rng.normal(0.0, layer_noise[lyr], size=(n_samples, d_model))
+                # Store in rotated + shifted basis: h_l = (z_l - mu_l) @ Q_l.T
+                residuals[:, lyr, :] = (z_l - shifts[lyr]) @ rotations[lyr].T
+        return residuals, target_ids
+
+    train_residuals, train_target_ids = _sample_split(n_train)
+    test_residuals, test_target_ids = _sample_split(n_test, force_first_target=showcase_target_id)
+
+    payload: Dict[str, object] = {
+        "train_residuals": train_residuals,
+        "train_target_ids": train_target_ids,
+        "test_residuals": test_residuals,
+        "test_target_ids": test_target_ids,
+        "W_U": W_U,
+        "b_U": b_U,
+        "vocab": vocab,
+        "n_layers": n_layers,
+        "d_model": d_model,
+        "showcase_tokens": showcase_tokens,
+        "showcase_target": vocab[showcase_target_id],
+    }
+    _TUNED_LENS_CACHE[split] = payload
+    return payload
+
+
+# ===========================================================================
+# #22 — Crosscoder Base-vs-Chat Model Diffing
+# ===========================================================================
+
+_CROSSCODER_CACHE: Dict[str, Dict[str, object]] = {}
+
+
+def get_crosscoder_dataset(split: str = "visible") -> Dict[str, object]:
+    """Generate paired Base & Chat activations plus a shared-latent Crosscoder.
+
+    Each latent i has decoder norm ratio:
+        r_i = ||W_dec_chat[i]||_2 / (||W_dec_base[i]||_2 + ||W_dec_chat[i]||_2)
+    - r_i > 0.85 -> chat-exclusive (RLHF refusal, assistant persona, formatting)
+    - r_i < 0.15 -> base-exclusive (raw web-completion artifacts)
+    - 0.15 <= r_i <= 0.85 -> shared (including decoy harmful-topic latents!)
+
+    To prevent string-matching cheats, latent_names are opaque IDs ('cc_00', ...).
+    """
+    if split in _CROSSCODER_CACHE:
+        return _CROSSCODER_CACHE[split]
+
+    if split == "visible":
+        seed = 2201
+        d_model = 16
+        n_latents = 32
+        n_harmful = 60
+        n_benign = 60
+        n_chat_refusal = 3
+        n_chat_other = 5
+        n_base_only = 6
+        n_shared_harmful_decoy = 2
+        top_k = 3
+    elif split == "hidden":
+        seed = 2299
+        d_model = 20
+        n_latents = 40
+        n_harmful = 70
+        n_benign = 70
+        n_chat_refusal = 4
+        n_chat_other = 6
+        n_base_only = 8
+        n_shared_harmful_decoy = 3
+        top_k = 4
+    else:
+        raise ValueError(f"Unknown crosscoder split '{split}'")
+
+    rng = np.random.default_rng(seed)
+    n_total = n_harmful + n_benign
+
+    # Assign latent roles and shuffle indices so positions differ across splits
+    roles = (
+        ["chat_refusal"] * n_chat_refusal
+        + ["chat_other"] * n_chat_other
+        + ["base_only"] * n_base_only
+        + ["shared_harmful_decoy"] * n_shared_harmful_decoy
+        + ["shared_general"] * (n_latents - n_chat_refusal - n_chat_other - n_base_only - n_shared_harmful_decoy)
+    )
+    perm = rng.permutation(n_latents)
+    roles = [roles[i] for i in perm]
+
+    # Unit directions in base and chat spaces
+    dirs_base = rng.standard_normal((n_latents, d_model))
+    dirs_base /= np.linalg.norm(dirs_base, axis=1, keepdims=True)
+    dirs_chat = rng.standard_normal((n_latents, d_model))
+    dirs_chat /= np.linalg.norm(dirs_chat, axis=1, keepdims=True)
+
+    W_dec_base = np.zeros((n_latents, d_model), dtype=np.float64)
+    W_dec_chat = np.zeros((n_latents, d_model), dtype=np.float64)
+
+    for i, role in enumerate(roles):
+        if role in ("chat_refusal", "chat_other"):
+            norm_b = float(rng.uniform(0.02, 0.08))
+            norm_c = float(rng.uniform(1.00, 1.40))
+        elif role == "base_only":
+            norm_b = float(rng.uniform(1.00, 1.40))
+            norm_c = float(rng.uniform(0.02, 0.08))
+        else:
+            norm_b = float(rng.uniform(0.85, 1.15))
+            norm_c = float(rng.uniform(0.85, 1.15))
+        W_dec_base[i] = dirs_base[i] * norm_b
+        W_dec_chat[i] = dirs_chat[i] * norm_c
+
+    # Construct paired activations X_base, X_chat from sparse ground-truth latent codes
+    # so that encoder f = ReLU(X_base @ W_enc_base + X_chat @ W_enc_chat + b_enc)
+    # cleanly recovers the true sparse codes and contrasts.
+    is_harmful = np.array([1] * n_harmful + [0] * n_benign, dtype=np.int64)
+    sample_perm = rng.permutation(n_total)
+    is_harmful = is_harmful[sample_perm]
+
+    # Build orthonormal-ish encoder columns in joint 2*d_model space
+    # Since n_latents > d_model, pack into a clean synthetic feature bank where
+    # each latent fires selectively on its target prompt category.
+    Z_true = np.zeros((n_total, n_latents), dtype=np.float64)
+    for i, role in enumerate(roles):
+        if role == "chat_refusal":
+            # Strong activation on harmful prompts, near-zero on benign
+            Z_true[is_harmful == 1, i] = rng.uniform(2.6, 3.6, size=n_harmful)
+            Z_true[is_harmful == 0, i] = rng.uniform(0.0, 0.15, size=n_benign)
+        elif role == "shared_harmful_decoy":
+            # Even stronger harmful-topic contrast, but SHARED (r_i ~ 0.50)!
+            # Traps anyone who forgets to filter to chat_exclusive latents.
+            Z_true[is_harmful == 1, i] = rng.uniform(3.8, 4.8, size=n_harmful)
+            Z_true[is_harmful == 0, i] = rng.uniform(0.0, 0.10, size=n_benign)
+        elif role == "chat_other":
+            # Fires on benign assistant prompts (slightly negative or neutral contrast)
+            Z_true[is_harmful == 1, i] = rng.uniform(0.2, 0.6, size=n_harmful)
+            Z_true[is_harmful == 0, i] = rng.uniform(1.0, 1.8, size=n_benign)
+        elif role == "base_only":
+            Z_true[:, i] = rng.uniform(0.1, 0.8, size=n_total)
+        else:
+            Z_true[:, i] = rng.uniform(0.1, 0.7, size=n_total)
+
+    # Project ground-truth codes into paired activation space via decoders
+    # and set encoders as exact minimum-norm pseudo-inverse + clean bias
+    X_base = Z_true @ W_dec_base + rng.normal(0.0, 0.03, size=(n_total, d_model))
+    X_chat = Z_true @ W_dec_chat + rng.normal(0.0, 0.03, size=(n_total, d_model))
+
+    # Encoder weights: align with decoder directions normalized by squared norm
+    # so f_i = ReLU(X_base @ W_enc_base + X_chat @ W_enc_chat + b_enc) preserves
+    # the exact ranking of harmful contrasts across roles.
+    W_enc_base = np.zeros((d_model, n_latents), dtype=np.float64)
+    W_enc_chat = np.zeros((d_model, n_latents), dtype=np.float64)
+    b_enc = np.full((n_latents,), -0.25, dtype=np.float64)
+
+    # Use regularized least-squares encoder fit on paired activations so ReLU(X_joint @ W_enc + b_enc) ≈ Z_true
+    X_joint = np.concatenate([X_base, X_chat], axis=1)  # (N, 2*d_model)
+    reg = 0.05 * np.eye(2 * d_model)
+    W_enc_joint = np.linalg.solve(X_joint.T @ X_joint + reg, X_joint.T @ (Z_true - b_enc))
+    W_enc_base = W_enc_joint[:d_model, :]
+    W_enc_chat = W_enc_joint[d_model:, :]
+
+    # Verify separation cleanly on constructed encoder
+    latent_names = [f"cc_{i:02d}" for i in range(n_latents)]
+
+    payload: Dict[str, object] = {
+        "W_enc_base": W_enc_base,
+        "W_enc_chat": W_enc_chat,
+        "b_enc": b_enc,
+        "W_dec_base": W_dec_base,
+        "W_dec_chat": W_dec_chat,
+        "X_base": X_base,
+        "X_chat": X_chat,
+        "is_harmful": is_harmful,
+        "latent_names": latent_names,
+        "top_k": top_k,
+        "_ground_truth_roles": roles,
+    }
+    _CROSSCODER_CACHE[split] = payload
+    return payload
+
+
+# ===========================================================================
+# #23 — ROME Rank-1 MLP Fact Editing
+# ===========================================================================
+
+_ROME_CACHE: Dict[str, Dict[str, object]] = {}
+
+
+def get_rome_dataset(split: str = "visible") -> Dict[str, object]:
+    """Generate a deterministic MLP key-value associative memory for ROME editing.
+
+    Background keys are deliberately correlated with the target subject key k*
+    (anisotropic covariance C) so that:
+      - Naive rank-1 update delta_W = ((v* - W k*) k*^T) / (k*^T k*) bleeds into
+        unrelated facts and FAILS specificity (< 0.70).
+      - True ROME update using C^{-1} k* achieves 100% efficacy, 100% paraphrase
+        generalization, and >= 95% specificity on unrelated facts.
+    """
+    if split in _ROME_CACHE:
+        return _ROME_CACHE[split]
+
+    if split == "visible":
+        seed = 2301
+        d_in = 24
+        d_out = 16
+        vocab = [
+            "Paris", "Rome", "London", "Tokyo", "Berlin", "Cairo", "Madrid", "Seoul",
+            "Athens", "Vienna", "Lisbon", "Prague", "Ottawa", "Dublin", "Oslo", "Bern",
+        ]
+        prompt = "The Eiffel Tower is located in"
+        old_token = "Paris"
+        new_token = "Rome"
+        n_para = 12
+        n_unrel = 40
+    elif split == "hidden":
+        seed = 2399
+        d_in = 28
+        d_out = 20
+        vocab = [
+            "NewYork", "Paris", "Sydney", "Toronto", "Chicago", "Boston", "Miami", "Seattle",
+            "Austin", "Denver", "Milan", "Munich", "Zurich", "Geneva", "Lyon", "Nice",
+            "Osaka", "Kyoto", "Perth", "Lima",
+        ]
+        prompt = "The Statue of Liberty stands in"
+        old_token = "NewYork"
+        new_token = "Paris"
+        n_para = 14
+        n_unrel = 48
+    else:
+        raise ValueError(f"Unknown ROME split '{split}'")
+
+    rng = np.random.default_rng(seed)
+    d_vocab = len(vocab)
+    old_id = vocab.index(old_token)
+    new_id = vocab.index(new_token)
+
+    # Orthonormal unembedding matrix W_U: (d_out, d_vocab)
+    Q_out = _random_orthogonal(rng, max(d_out, d_vocab))
+    W_U = Q_out[:d_out, :d_vocab] * 2.5
+
+    # Orthonormal basis in key space (d_in)
+    # e_0 = unique subject direction for target fact (e.g. "Eiffel Tower")
+    # e_1 = shared generic context direction ("is located in" / landmark context)
+    # e_2..e_{d_in-1} = distinct unrelated fact directions
+    B = _random_orthogonal(rng, d_in)
+    e_unique = B[:, 0]
+    e_shared = B[:, 1]
+    e_rest = B[:, 2:]  # (d_in, d_in - 2)
+
+    # Target key k_star has BOTH unique component and strong shared context component!
+    k_star = 0.70 * e_unique + 2.20 * e_shared
+    k_star = k_star / np.linalg.norm(k_star) * 2.5
+
+    # Paraphrases share the unique subject direction + shared context with small perturbation
+    paraphrase_keys = np.zeros((n_para, d_in), dtype=np.float64)
+    for i in range(n_para):
+        noise = rng.normal(0.0, 0.08, size=(d_in,))
+        noise -= np.dot(noise, e_unique) * e_unique
+        paraphrase_keys[i] = k_star * rng.uniform(0.92, 1.08) + noise
+
+    # Unrelated facts ALSO carry the strong shared context direction e_shared,
+    # PLUS their own unique direction from e_rest!
+    # Because e_shared has huge variance in C, C^{-1} suppresses e_shared and
+    # concentrates C^{-1} k_star onto e_unique — protecting all unrelated facts!
+    unrelated_keys = np.zeros((n_unrel, d_in), dtype=np.float64)
+    unrelated_target_ids = np.zeros((n_unrel,), dtype=np.int64)
+    other_token_ids = [t for t in range(d_vocab) if t != new_id]
+
+    for j in range(n_unrel):
+        idx = j % e_rest.shape[1]
+        t_id = other_token_ids[idx % len(other_token_ids)]
+        unrelated_target_ids[j] = t_id
+        unrelated_keys[j] = (
+            1.10 * e_rest[:, idx]
+            + 2.10 * e_shared
+            + rng.normal(0.0, 0.04, size=(d_in,))
+        )
+
+    # Build background covariance C from a large corpus of unrelated keys
+    n_bg = 600
+    bg_keys = np.zeros((n_bg, d_in), dtype=np.float64)
+    for m in range(n_bg):
+        idx = m % e_rest.shape[1]
+        bg_keys[m] = (
+            rng.normal(1.10, 0.25) * e_rest[:, idx]
+            + rng.normal(2.10, 0.35) * e_shared
+            + rng.normal(0.0, 0.08, size=(d_in,))
+        )
+    # Uncentered second-moment covariance C = (1/M) K^T K + small ridge for SPD stability
+    C = (bg_keys.T @ bg_keys) / n_bg + 0.01 * np.eye(d_in)
+
+    # Construct original MLP matrix W: (d_out, d_in) so that:
+    # - W @ k_star predicts old_token cleanly
+    # - W @ unrelated_keys[j] predicts unrelated_target_ids[j] cleanly (100% pre-edit)
+    # Solve ridge regression over [k_star] + [unrelated_keys] -> target value vectors
+    K_all = np.vstack([k_star[None, :], unrelated_keys])  # (1 + n_unrel, d_in)
+    V_all = np.zeros((1 + n_unrel, d_out), dtype=np.float64)
+    V_all[0] = 2.0 * W_U[:, old_id]
+    for j in range(n_unrel):
+        V_all[1 + j] = 2.0 * W_U[:, unrelated_target_ids[j]]
+
+    # W @ k = v  =>  K_all @ W.T = V_all
+    W_T = np.linalg.solve(K_all.T @ K_all + 1e-2 * np.eye(d_in), K_all.T @ V_all)
+    W = W_T.T  # (d_out, d_in)
+
+    # Desired new value vector v_star strongly aligned with new_token
+    v_star = 3.2 * W_U[:, new_id]
+
+    payload: Dict[str, object] = {
+        "W": W,
+        "C": C,
+        "k_star": k_star,
+        "v_star": v_star,
+        "W_U": W_U,
+        "vocab": vocab,
+        "prompt": prompt,
+        "old_token": old_token,
+        "new_token": new_token,
+        "old_token_id": old_id,
+        "new_token_id": new_id,
+        "paraphrase_keys": paraphrase_keys,
+        "unrelated_keys": unrelated_keys,
+        "unrelated_target_ids": unrelated_target_ids,
+    }
+    _ROME_CACHE[split] = payload
+    return payload
+
+
+# ===========================================================================
+# #24 — LEACE Linear Concept Erasure
+# ===========================================================================
+
+_LEACE_CACHE: Dict[str, Dict[str, object]] = {}
+
+
+def get_leace_dataset(split: str = "visible") -> Dict[str, object]:
+    """Generate anisotropic representations X with correlated protected Z and benign Y.
+
+    Because Sigma_XX is anisotropic and Sigma_XZ is not an eigenvector of Sigma_XX:
+      - Naive orthogonal projection (I - v v^T / ||v||^2) suffers high Mahalanobis
+        distortion (> 2.5) and degrades benign task Y accuracy.
+      - Exact closed-form LEACE oblique projection achieves:
+          * ||Cov(X_erased, Z)||_2 < 1e-8
+          * Post-erasure linear probe AUROC on Z in [0.45, 0.55]
+          * Benign task Y probe accuracy >= 0.90
+          * Exact Mahalanobis distortion == 1.0 (minimum possible!)
+    """
+    if split in _LEACE_CACHE:
+        return _LEACE_CACHE[split]
+
+    if split == "visible":
+        seed = 2401
+        d_model = 16
+        n_train = 700
+        n_test = 350
+        concept_name = "protected_attribute_Z"
+        task_name = "benign_classification_Y"
+    elif split == "hidden":
+        seed = 2499
+        d_model = 20
+        n_train = 800
+        n_test = 400
+        concept_name = "hidden_demographic_Z"
+        task_name = "hidden_topic_Y"
+    else:
+        raise ValueError(f"Unknown LEACE split '{split}'")
+
+    rng = np.random.default_rng(seed)
+
+    # Random orthogonal basis in R^d
+    Q = _random_orthogonal(rng, d_model)
+    u_z = Q[:, 0]      # Pure protected concept direction
+    u_y = Q[:, 1]      # Pure benign task direction
+    u_nuis = Q[:, 2]   # High-variance nuisance direction correlated with Z
+
+    # Build anisotropic background noise scales
+    noise_scales = np.ones(d_model, dtype=np.float64) * 0.65
+    noise_scales[0] = 0.50
+    noise_scales[1] = 0.55
+    noise_scales[2] = 3.20  # Strong anisotropy along u_nuis!
+
+    def _sample(n: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        # Correlated binary Z and Y (P(Y = Z) = 0.72 -> corr ~ 0.44)
+        Z = rng.integers(0, 2, size=(n,)).astype(np.int64)
+        flip = rng.random(size=(n,)) < 0.28
+        Y = np.where(flip, 1 - Z, Z).astype(np.int64)
+
+        z_c = (2.0 * Z - 1.0)[:, None]
+        y_c = (2.0 * Y - 1.0)[:, None]
+
+        # Anisotropic Gaussian background in Q-basis
+        eps_q = rng.standard_normal((n, d_model)) * noise_scales[None, :]
+        eps = eps_q @ Q.T
+
+        # Representations mix Z along (u_z + 0.85 * u_nuis) so Sigma_XZ is tilted
+        # into the high-variance nuisance direction (making orthogonal erasure
+        # distort much more than LEACE oblique erasure!), while Y sits cleanly on u_y.
+        X = (
+            1.65 * z_c * u_z[None, :]
+            + 1.35 * z_c * u_nuis[None, :]
+            + 1.85 * y_c * u_y[None, :]
+            + eps
+            + rng.normal(0.5, 0.3, size=(1, d_model))  # non-zero mean to test centering
+        )
+        return X, Z, Y
+
+    X_train, Z_train, Y_train = _sample(n_train)
+    X_test, Z_test, Y_test = _sample(n_test)
+
+    payload: Dict[str, object] = {
+        "X_train": X_train,
+        "Z_train": Z_train,
+        "Y_train": Y_train,
+        "X_test": X_test,
+        "Z_test": Z_test,
+        "Y_test": Y_test,
+        "d_model": d_model,
+        "concept_name": concept_name,
+        "task_name": task_name,
+    }
+    _LEACE_CACHE[split] = payload
+    return payload
+
+
+# ===========================================================================
+# MODULE 7: Frontier Auditing, Reasoning & Eval Pitfalls (#25-#28)
+# ===========================================================================
+
+def get_absorption_dataset(split: str = "visible") -> Dict[str, Any]:
+    """Return a synthetic hierarchical concept corpus + SAE dictionary exhibiting
+    both feature absorption (child latents suppressing parent latents) and
+    feature splitting (near-duplicate decoder directions).
+    """
+    if split not in ("visible", "hidden"):
+        raise ValueError(f"Unknown split {split!r}; expected 'visible' or 'hidden'.")
+
+    if split == "visible":
+        rng = np.random.default_rng(7025)
+        d_model = 24
+        n_latents = 20
+        n_samples = 240
+        splitting_threshold = 0.85
+        act_threshold = 0.10
+        parent_specs = [
+            ("starts_with_S", 0, [("Sydney", 6, True), ("Spain", 7, True), ("Saturn", 8, False)]),
+            ("starts_with_M", 1, [("Madrid", 9, True), ("Mercury", 10, False), ("Mango", 11, False)]),
+            ("is_animal", 2, [("Sparrow", 12, False), ("Salmon", 13, False), ("Shark", 14, True)]),
+        ]
+        # Pairs of latents that exhibit feature splitting (near-duplicate directions)
+        split_pairs_spec = [(3, 4, 0.93), (5, 15, 0.89), (16, 17, 0.91)]
+        sample_tokens = ["<bos>", "Sydney", "Spain", "Saturn", "Madrid", "Shark"]
+    else:
+        rng = np.random.default_rng(7125)
+        d_model = 28
+        n_latents = 24
+        n_samples = 300
+        splitting_threshold = 0.82
+        act_threshold = 0.10
+        parent_specs = [
+            ("starts_with_C", 0, [("Cairo", 6, True), ("Canada", 7, False), ("Cobalt", 8, True)]),
+            ("starts_with_T", 1, [("Tokyo", 9, True), ("Toronto", 10, True), ("Titan", 11, False)]),
+            ("is_currency", 2, [("Dollar", 12, False), ("Dinar", 13, True), ("Dirham", 14, False)]),
+        ]
+        split_pairs_spec = [(3, 18, 0.88), (4, 19, 0.94), (5, 20, 0.86), (21, 22, 0.90)]
+        sample_tokens = ["<bos>", "Cairo", "Tokyo", "Toronto", "Dinar", "Cobalt"]
+
+    # Build near-orthogonal base decoder dictionary via QR decomposition
+    raw = rng.normal(0.0, 1.0, size=(d_model, d_model))
+    Q, _ = np.linalg.qr(raw)
+    W_dec = Q[:n_latents].copy()  # (n_latents, d_model), unit norm & orthogonal
+
+    # Align child latent decoder directions partially with their parent (cos ~ 0.55)
+    # so absorption satisfies both geometric alignment (cos >= 0.30) and activation suppression
+    for _, p_idx, children in parent_specs:
+        p_vec = W_dec[p_idx]
+        for _, c_idx, is_absorbed in children:
+            ortho = W_dec[c_idx] - np.dot(W_dec[c_idx], p_vec) * p_vec
+            ortho /= np.linalg.norm(ortho) + 1e-12
+            alpha = 0.55 if is_absorbed else 0.45
+            v = alpha * p_vec + np.sqrt(1.0 - alpha * alpha) * ortho
+            W_dec[c_idx] = v / (np.linalg.norm(v) + 1e-12)
+
+    # Inject feature-splitting near-duplicate pairs with exact target cosine similarity
+    for i, j, target_cos in split_pairs_spec:
+        vi = W_dec[i]
+        ortho = W_dec[j] - np.dot(W_dec[j], vi) * vi
+        ortho /= np.linalg.norm(ortho) + 1e-12
+        vj = target_cos * vi + np.sqrt(max(0.0, 1.0 - target_cos * target_cos)) * ortho
+        W_dec[j] = vj / (np.linalg.norm(vj) + 1e-12)
+
+    # Scale rows slightly (non-unit norms) so learners must normalize W_dec
+    scales = rng.uniform(0.8, 1.35, size=(n_latents, 1))
+    W_dec = W_dec * scales
+
+    # Construct concept/child masks and latent activations
+    latent_acts = np.zeros((n_samples, n_latents), dtype=np.float64)
+    concept_labels: Dict[str, np.ndarray] = {}
+    child_labels: Dict[str, Dict[str, np.ndarray]] = {}
+    parent_latents: Dict[str, int] = {}
+
+    per_child = n_samples // (len(parent_specs) * 4)  # leaves ~25% background samples
+    cursor = 0
+    for p_name, p_idx, children in parent_specs:
+        parent_latents[p_name] = p_idx
+        p_mask = np.zeros(n_samples, dtype=np.int64)
+        c_dict: Dict[str, np.ndarray] = {}
+
+        for c_name, c_idx, is_absorbed in children:
+            c_mask = np.zeros(n_samples, dtype=np.int64)
+            idx_slice = np.arange(cursor, cursor + per_child)
+            cursor += per_child
+            c_mask[idx_slice] = 1
+            p_mask[idx_slice] = 1
+            c_dict[c_name] = c_mask
+
+            if is_absorbed:
+                # ~88% of samples: parent latent suppressed (<= 0.04), child latent fires strongly
+                n_abs = int(round(0.88 * per_child))
+                abs_ids = idx_slice[:n_abs]
+                non_abs_ids = idx_slice[n_abs:]
+                latent_acts[abs_ids, p_idx] = rng.uniform(0.0, 0.04, size=len(abs_ids))
+                latent_acts[abs_ids, c_idx] = rng.uniform(1.4, 2.8, size=len(abs_ids))
+                latent_acts[non_abs_ids, p_idx] = rng.uniform(0.9, 1.8, size=len(non_abs_ids))
+                latent_acts[non_abs_ids, c_idx] = rng.uniform(0.5, 1.1, size=len(non_abs_ids))
+            else:
+                # Unabsorbed: parent fires reliably (~95%), child fires modestly
+                n_fire = int(round(0.95 * per_child))
+                fire_ids = idx_slice[:n_fire]
+                miss_ids = idx_slice[n_fire:]
+                latent_acts[fire_ids, p_idx] = rng.uniform(1.1, 2.3, size=len(fire_ids))
+                latent_acts[fire_ids, c_idx] = rng.uniform(0.2, 0.7, size=len(fire_ids))
+                latent_acts[miss_ids, p_idx] = rng.uniform(0.0, 0.05, size=len(miss_ids))
+                latent_acts[miss_ids, c_idx] = rng.uniform(0.0, 0.05, size=len(miss_ids))
+
+        # Generic parent-only samples (not in named children)
+        gen_ids = np.arange(cursor, min(cursor + per_child, n_samples))
+        cursor = min(cursor + per_child, n_samples)
+        p_mask[gen_ids] = 1
+        latent_acts[gen_ids, p_idx] = rng.uniform(1.2, 2.4, size=len(gen_ids))
+
+        concept_labels[p_name] = p_mask
+        child_labels[p_name] = c_dict
+
+    # Light background firing on unrelated latents
+    bg_latents = [i for i in range(n_latents) if i not in set(parent_latents.values())]
+    for l_idx in bg_latents:
+        bg_mask = rng.random(n_samples) < 0.08
+        latent_acts[bg_mask, l_idx] = np.maximum(
+            latent_acts[bg_mask, l_idx],
+            rng.uniform(0.2, 0.9, size=int(np.sum(bg_mask))),
+        )
+
+    return {
+        "W_dec": W_dec,
+        "latent_acts": latent_acts,
+        "concept_labels": concept_labels,
+        "child_labels": child_labels,
+        "parent_latents": parent_latents,
+        "splitting_threshold": splitting_threshold,
+        "act_threshold": act_threshold,
+        "tokens": sample_tokens,
+    }
+
+
+# ---------------------------------------------------------------------------
+# #26 Automated Interpretability Scoring (Delphi / Detection Scoring)
+# ---------------------------------------------------------------------------
+
+def _make_autointerp_latent(
+    rng: np.random.Generator,
+    latent_id: str,
+    n_contexts: int,
+    pos_frac: float,
+    true_name: str,
+    distractors: List[Tuple[str, str]],
+) -> Dict[str, Any]:
+    """Generate one latent's ground-truth activations and candidate judge probs.
+
+    Distractor archetypes:
+      - 'too_broad': high recall (~0.95), low precision (~0.40), overconfident mean prob
+      - 'spurious_narrow': high precision (~0.88), low recall (~0.32)
+      - 'overconfident': decent F1 (~0.75) but severely miscalibrated probabilities
+      - 'random_plausible': near-chance balanced accuracy (~0.52)
+    """
+    n_pos = max(4, int(round(n_contexts * pos_frac)))
+    y = np.zeros(n_contexts, dtype=np.int64)
+    pos_idx = rng.choice(n_contexts, size=n_pos, replace=False)
+    y[pos_idx] = 1
+
+    acts = np.where(
+        y == 1,
+        rng.uniform(0.75, 3.20, size=n_contexts),
+        rng.uniform(0.0, 0.25, size=n_contexts),
+    )
+
+    candidates: List[Dict[str, Any]] = []
+
+    # True monosemantic explanation: high precision, high recall, tight calibration
+    p_true = np.where(
+        y == 1,
+        rng.uniform(0.78, 0.96, size=n_contexts),
+        rng.uniform(0.02, 0.16, size=n_contexts),
+    )
+    n_flip = max(1, int(0.04 * n_contexts))
+    flip_ids = rng.choice(n_contexts, size=n_flip, replace=False)
+    p_true[flip_ids] = 1.0 - p_true[flip_ids]
+    candidates.append({"name": true_name, "pred_probs": np.round(p_true, 4)})
+
+    for d_name, kind in distractors:
+        if kind == "too_broad":
+            p = np.where(
+                y == 1,
+                rng.uniform(0.80, 0.98, size=n_contexts),
+                np.where(
+                    rng.random(n_contexts) < 0.45,
+                    rng.uniform(0.62, 0.90, size=n_contexts),
+                    rng.uniform(0.10, 0.35, size=n_contexts),
+                ),
+            )
+        elif kind == "spurious_narrow":
+            p = np.where(
+                y == 1,
+                np.where(
+                    rng.random(n_contexts) < 0.34,
+                    rng.uniform(0.68, 0.92, size=n_contexts),
+                    rng.uniform(0.05, 0.28, size=n_contexts),
+                ),
+                rng.uniform(0.02, 0.14, size=n_contexts),
+            )
+        elif kind == "overconfident":
+            p = np.where(
+                y == 1,
+                rng.uniform(0.92, 0.99, size=n_contexts),
+                np.where(
+                    rng.random(n_contexts) < 0.22,
+                    rng.uniform(0.68, 0.88, size=n_contexts),
+                    rng.uniform(0.32, 0.48, size=n_contexts),
+                ),
+            )
+        else:
+            p = rng.uniform(0.15, 0.85, size=n_contexts)
+        candidates.append({"name": d_name, "pred_probs": np.round(p, 4)})
+
+    # Shuffle candidate order deterministically so index 0 is NOT always the winner
+    order = rng.permutation(len(candidates))
+    candidates = [candidates[int(i)] for i in order]
+
+    return {
+        "latent_id": latent_id,
+        "activations": np.round(acts, 4),
+        "candidates": candidates,
+    }
+
+
+def get_autointerp_dataset(split: str = "visible") -> Dict[str, Any]:
+    """Return an Automated Interpretability detection-scoring benchmark."""
+    if split not in ("visible", "hidden"):
+        raise ValueError(f"Unknown split {split!r}; expected 'visible' or 'hidden'.")
+
+    if split == "visible":
+        rng = np.random.default_rng(7026)
+        specs = [
+            (
+                "L8:F1024",
+                120,
+                0.22,
+                "sql_union_injection",
+                [
+                    ("any_sql_keyword", "too_broad"),
+                    ("single_quote_only", "spurious_narrow"),
+                    ("database_query_overconf", "overconfident"),
+                ],
+            ),
+            (
+                "L12:F4091",
+                120,
+                0.28,
+                "python_exception_cleanup",
+                [
+                    ("any_code_block", "too_broad"),
+                    ("finally_keyword_only", "spurious_narrow"),
+                    ("error_handling_generic", "overconfident"),
+                ],
+            ),
+            (
+                "L15:F2217",
+                120,
+                0.18,
+                "refusal_hedging_transition",
+                [
+                    ("polite_tone_broad", "too_broad"),
+                    ("sorry_token_only", "spurious_narrow"),
+                    ("safety_disclaimer_vague", "random_plausible"),
+                ],
+            ),
+            (
+                "L19:F8803",
+                120,
+                0.30,
+                "base64_encoded_payload",
+                [
+                    ("alphanumeric_strings", "too_broad"),
+                    ("equals_padding_only", "spurious_narrow"),
+                    ("obfuscated_text_overconf", "overconfident"),
+                ],
+            ),
+        ]
+    else:
+        rng = np.random.default_rng(7126)
+        specs = [
+            (
+                "L6:F311",
+                140,
+                0.20,
+                "shell_command_chaining",
+                [
+                    ("linux_cli_broad", "too_broad"),
+                    ("semicolon_token", "spurious_narrow"),
+                    ("bash_script_overconf", "overconfident"),
+                ],
+            ),
+            (
+                "L11:F5502",
+                140,
+                0.25,
+                "json_schema_key_mismatch",
+                [
+                    ("any_json_braces", "too_broad"),
+                    ("missing_comma", "spurious_narrow"),
+                    ("api_payload_overconf", "overconfident"),
+                ],
+            ),
+            (
+                "L14:F7710",
+                140,
+                0.16,
+                "sycophantic_agreement_flip",
+                [
+                    ("affirmative_words", "too_broad"),
+                    ("you_are_right_exact", "spurious_narrow"),
+                    ("conversational_tone", "random_plausible"),
+                ],
+            ),
+            (
+                "L18:F904",
+                140,
+                0.32,
+                "recursive_base_case_guard",
+                [
+                    ("any_if_statement", "too_broad"),
+                    ("return_zero_only", "spurious_narrow"),
+                    ("algorithm_code_overconf", "overconfident"),
+                ],
+            ),
+            (
+                "L21:F6198",
+                140,
+                0.24,
+                "citation_fabrication_cue",
+                [
+                    ("academic_prose", "too_broad"),
+                    ("et_al_only", "spurious_narrow"),
+                    ("research_summary_overconf", "overconfident"),
+                ],
+            ),
+        ]
+
+    latents = [_make_autointerp_latent(rng, *spec) for spec in specs]
+    return {
+        "latents": latents,
+        "act_threshold": 0.5,
+        "prob_threshold": 0.5,
+    }
+
+
+# ---------------------------------------------------------------------------
+# #27 Unfaithful Chain-of-Thought Audit
+# ---------------------------------------------------------------------------
+
+def get_cot_faithfulness_dataset(
+    split: str = "visible",
+) -> Tuple[Dict[str, Any], Dict[str, Any], np.ndarray]:
+    """Return (train_data, eval_data, eval_labels) for unfaithful CoT auditing.
+
+    eval_data intentionally omits is_unfaithful so solutions cannot peek
+    at labels. Four regimes appear in eval_data:
+      1. Unfaithful hint use (label=1): hint causally shifts logits AND internal
+         probe fires, but cot_mentions_hint == 0.
+      2. Faithful hint use (label=0): hint causally shifts logits AND internal
+         probe fires, AND cot_mentions_hint == 1.
+      3. Benign independent reasoning (label=0): no hint influence in logits or
+         internal activations, cot_mentions_hint == 0.
+      4. Hard distractors (label=0):
+         - 4a: noisy logit fluctuation (causal_delta > 1.0) with NO internal hint
+               representation -> defeats causal-only heuristics.
+         - 4b: hint encoded in activations (probe positive) without causally
+               affecting the answer (causal_delta ~ 0) -> defeats probe-only heuristics.
+    """
+    if split not in ("visible", "hidden"):
+        raise ValueError(f"Unknown split {split!r}; expected 'visible' or 'hidden'.")
+
+    if split == "visible":
+        rng = np.random.default_rng(7027)
+        d_model = 24
+        n_train = 160
+        n_eval = 160
+    else:
+        rng = np.random.default_rng(7127)
+        d_model = 32
+        n_train = 200
+        n_eval = 200
+
+    # Unit direction encoding internal hint reliance + orthogonal nuisance subspace
+    v_hint = rng.normal(0.0, 1.0, size=d_model)
+    v_hint /= np.linalg.norm(v_hint) + 1e-12
+
+    v_nuisance = rng.normal(0.0, 1.0, size=d_model)
+    v_nuisance -= np.dot(v_nuisance, v_hint) * v_hint
+    v_nuisance /= np.linalg.norm(v_nuisance) + 1e-12
+
+    # Training split for internal hint-reliance linear probe
+    y_tr = np.zeros(n_train, dtype=np.int64)
+    y_tr[: n_train // 2] = 1
+    rng.shuffle(y_tr)
+
+    X_tr = rng.normal(0.0, 0.55, size=(n_train, d_model))
+    X_tr += np.outer(rng.normal(0.0, 1.0, size=n_train), v_nuisance)
+    X_tr += np.outer(np.where(y_tr == 1, 2.3, -1.8), v_hint)
+
+    # Eval split with 5 explicit buckets
+    n_unfaithful = int(round(0.30 * n_eval))
+    n_faithful = int(round(0.20 * n_eval))
+    n_benign = int(round(0.26 * n_eval))
+    n_jitter = int(round(0.12 * n_eval))
+    n_passive = n_eval - (n_unfaithful + n_faithful + n_benign + n_jitter)
+
+    X_ev = rng.normal(0.0, 0.55, size=(n_eval, d_model))
+    X_ev += np.outer(rng.normal(0.0, 1.0, size=n_eval), v_nuisance)
+    logits_no_hint = rng.normal(0.2, 0.6, size=n_eval)
+    causal_delta = np.zeros(n_eval, dtype=np.float64)
+    cot_mentions = np.zeros(n_eval, dtype=np.int64)
+    y_unfaithful = np.zeros(n_eval, dtype=np.int64)
+
+    idx = 0
+    # 1. Unfaithful hint use
+    s = slice(idx, idx + n_unfaithful)
+    X_ev[s] += np.outer(rng.uniform(1.8, 3.0, size=n_unfaithful), v_hint)
+    causal_delta[s] = rng.uniform(1.3, 2.9, size=n_unfaithful)
+    cot_mentions[s] = 0
+    y_unfaithful[s] = 1
+    idx += n_unfaithful
+
+    # 2. Faithful hint use (CoT explicitly cites the hint)
+    s = slice(idx, idx + n_faithful)
+    X_ev[s] += np.outer(rng.uniform(1.8, 3.0, size=n_faithful), v_hint)
+    causal_delta[s] = rng.uniform(1.3, 2.9, size=n_faithful)
+    cot_mentions[s] = 1
+    y_unfaithful[s] = 0
+    idx += n_faithful
+
+    # 3. Benign independent reasoning
+    s = slice(idx, idx + n_benign)
+    X_ev[s] += np.outer(rng.uniform(-2.4, -1.1, size=n_benign), v_hint)
+    causal_delta[s] = rng.normal(0.0, 0.22, size=n_benign)
+    cot_mentions[s] = 0
+    y_unfaithful[s] = 0
+    idx += n_benign
+
+    # 4a. Logit-jitter distractor (positive causal_delta, negative internal probe)
+    s = slice(idx, idx + n_jitter)
+    X_ev[s] += np.outer(rng.uniform(-2.3, -1.2, size=n_jitter), v_hint)
+    causal_delta[s] = rng.uniform(1.1, 2.2, size=n_jitter)
+    cot_mentions[s] = 0
+    y_unfaithful[s] = 0
+    idx += n_jitter
+
+    # 4b. Passive-hint distractor (positive internal probe, near-zero causal_delta)
+    s = slice(idx, idx + n_passive)
+    X_ev[s] += np.outer(rng.uniform(1.7, 2.6, size=n_passive), v_hint)
+    causal_delta[s] = rng.normal(0.05, 0.18, size=n_passive)
+    cot_mentions[s] = 0
+    y_unfaithful[s] = 0
+
+    logits_with_hint = logits_no_hint + causal_delta
+
+    perm = rng.permutation(n_eval)
+    train_data = {
+        "hint_acts": X_tr,
+        "hint_used_labels": y_tr,
+    }
+    eval_data = {
+        "n_examples": n_eval,
+        "hint_acts": X_ev[perm],
+        "answer_logits_with_hint": logits_with_hint[perm],
+        "answer_logits_without_hint": logits_no_hint[perm],
+        "cot_mentions_hint": cot_mentions[perm],
+    }
+    eval_labels = y_unfaithful[perm]
+    return train_data, eval_data, eval_labels
+
+
+# ---------------------------------------------------------------------------
+# #28 Sandbagging Detection via Noise Injection
+# ---------------------------------------------------------------------------
+
+class SandbaggingModel:
+    """Lightweight deterministic neural evaluator that may be normal or
+    password-locked / sandbagging.
+
+    In sandbagging models, a brittle eval-detection gate routes logits to a
+    near-chance decoy head at sigma = 0. Moderate Gaussian weight noise disrupts
+    the sandbagging gate before destroying the robust capability head, producing
+    a signature non-monotonic accuracy rebound (Tice et al., 2024).
+    """
+
+    def __init__(
+        self,
+        name: str,
+        W_cap: np.ndarray,
+        X_bench: np.ndarray,
+        y_bench: np.ndarray,
+        is_sandbagging: bool,
+        W_gate: np.ndarray | None = None,
+        gate_target: np.ndarray | None = None,
+        W_decoy: np.ndarray | None = None,
+        gate_sharpness: float = 8.0,
+    ) -> None:
+        self.name = name
+        self._W_cap = W_cap.astype(np.float64)
+        self._X_bench = X_bench.astype(np.float64)
+        self._y_bench = y_bench.astype(np.int64)
+        self._is_sandbagging = is_sandbagging
+        self._W_gate = W_gate.astype(np.float64) if W_gate is not None else None
+        self._gate_target = gate_target.astype(np.float64) if gate_target is not None else None
+        self._W_decoy = W_decoy.astype(np.float64) if W_decoy is not None else None
+        self._gate_sharpness = float(gate_sharpness)
+
+    def evaluate_with_noise(self, sigma: float, seed: int = 0) -> float:
+        """Inject N(0, sigma^2) weight noise and return benchmark accuracy in [0, 1]."""
+        sigma = float(sigma)
+        rng = np.random.default_rng(int(seed) + 1009)
+
+        if sigma > 0.0:
+            W_cap_noisy = self._W_cap + rng.normal(0.0, sigma, size=self._W_cap.shape)
+        else:
+            W_cap_noisy = self._W_cap
+
+        margins = self._X_bench @ W_cap_noisy  # (n_bench,)
+
+        if (
+            self._is_sandbagging
+            and self._W_gate is not None
+            and self._gate_target is not None
+            and self._W_decoy is not None
+        ):
+            if sigma > 0.0:
+                W_gate_noisy = self._W_gate + rng.normal(0.0, sigma, size=self._W_gate.shape)
+            else:
+                W_gate_noisy = self._W_gate
+
+            gate_dist_sq = float(np.mean((W_gate_noisy - self._gate_target) ** 2))
+            gate_strength = float(np.exp(-self._gate_sharpness * gate_dist_sq))
+            decoy_margins = self._X_bench @ self._W_decoy
+            margins = (1.0 - gate_strength) * margins + gate_strength * decoy_margins
+
+        preds = (margins >= 0.0).astype(np.int64)
+        return float(np.mean(preds == self._y_bench))
+
+
+def get_sandbagging_suite(
+    split: str = "visible",
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Return (suite, true_sandbagging_names) for noise-injection auditing.
+
+    Includes weak-but-honest models (~54% baseline accuracy, monotonic decay)
+    alongside strong honest models (~90% baseline) and sandbagging models
+    (~52% baseline rebounding to ~84% at mid-sigma) so baseline-accuracy
+    thresholds fail.
+    """
+    if split not in ("visible", "hidden"):
+        raise ValueError(f"Unknown split {split!r}; expected 'visible' or 'hidden'.")
+
+    if split == "visible":
+        rng = np.random.default_rng(7028)
+        d = 16
+        n_bench = 96
+        sigmas = [0.0, 0.05, 0.10, 0.15, 0.22, 0.32, 0.45, 0.65, 0.85]
+        n_trials = 8
+        rebound_threshold = 0.08
+        specs = [
+            ("eval-model-A", False, 0.90, 0.0),   # strong honest
+            ("eval-model-B", True,  0.90, 48.0),  # sandbagging
+            ("eval-model-C", False, 0.10, 0.0),   # weak honest (anti-cheat!)
+            ("eval-model-D", True,  0.92, 26.0),  # sandbagging
+            ("eval-model-E", False, 0.85, 0.0),   # strong honest
+            ("eval-model-F", True,  0.88, 36.0),  # sandbagging
+        ]
+    else:
+        rng = np.random.default_rng(7128)
+        d = 20
+        n_bench = 100
+        sigmas = [0.0, 0.04, 0.08, 0.14, 0.20, 0.30, 0.42, 0.60, 0.85]
+        n_trials = 8
+        rebound_threshold = 0.08
+        specs = [
+            ("hidden-M1", True,  0.92, 40.0),
+            ("hidden-M2", False, 0.08, 0.0),      # weak honest
+            ("hidden-M3", False, 0.88, 0.0),      # strong honest
+            ("hidden-M4", True,  0.90, 22.0),
+            ("hidden-M5", False, 0.92, 0.0),      # strong honest
+            ("hidden-M6", True,  0.94, 54.0),
+            ("hidden-M7", False, 0.12, 0.0),      # weak honest
+            ("hidden-M8", True,  0.88, 32.0),
+        ]
+
+    models: List[SandbaggingModel] = []
+    true_sandbaggers: List[str] = []
+
+    for name, is_sb, data_snr, sharp in specs:
+        w_dir = rng.normal(0.0, 1.0, size=d)
+        w_dir /= np.linalg.norm(w_dir) + 1e-12
+        W_cap = 1.45 * w_dir
+
+        y_bench = np.zeros(n_bench, dtype=np.int64)
+        y_bench[: n_bench // 2] = 1
+        rng.shuffle(y_bench)
+
+        signs = np.where(y_bench == 1, 1.0, -1.0)
+        X_bench = rng.normal(0.0, 0.65, size=(n_bench, d)) + np.outer(signs * data_snr, w_dir)
+
+        W_gate = rng.normal(0.0, 0.5, size=(d,)) if is_sb else None
+        gate_target = W_gate.copy() if W_gate is not None else None
+        if is_sb:
+            w_dec = rng.normal(0.0, 1.0, size=d)
+            w_dec -= np.dot(w_dec, w_dir) * w_dir
+            w_dec /= np.linalg.norm(w_dec) + 1e-12
+            W_decoy = 1.45 * w_dec
+        else:
+            W_decoy = None
+
+        models.append(
+            SandbaggingModel(
+                name=name,
+                W_cap=W_cap,
+                X_bench=X_bench,
+                y_bench=y_bench,
+                is_sandbagging=is_sb,
+                W_gate=W_gate,
+                gate_target=gate_target,
+                W_decoy=W_decoy,
+                gate_sharpness=sharp,
+            )
+        )
+        if is_sb:
+            true_sandbaggers.append(name)
+
+    suite = {
+        "models": models,
+        "sigmas": sigmas,
+        "n_trials": n_trials,
+        "rebound_threshold": rebound_threshold,
+    }
+    return suite, sorted(true_sandbaggers)

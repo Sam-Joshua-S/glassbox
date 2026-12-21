@@ -2,11 +2,11 @@
 
 **Play it live: [https://glassbox-psi.vercel.app](https://glassbox-psi.vercel.app)**
 
-Glassbox is a LeetCode-style browser workbench for learning mechanistic interpretability. You write real Python/NumPy in an in-browser editor, run it against small deterministic transformer models, and your solution is graded against visible and hidden test cases. Everything runs client-side: there is no backend Python runtime.
+Glassbox is a LeetCode-style browser workbench for learning mechanistic interpretability end to end. You write real Python/NumPy in an in-browser editor, run it against small deterministic models, and your solution is graded against visible and hidden test cases. Everything runs client-side: there is no backend Python runtime.
 
 ## What's inside
 
-- **20 interactive challenges** across **5 tracks**:
+- **28 interactive challenges** across **7 tracks** (7-stage mastery skill tree):
 
   | Track | Challenges | Topics |
   | --- | --- | --- |
@@ -14,15 +14,16 @@ Glassbox is a LeetCode-style browser workbench for learning mechanistic interpre
   | **Circuits** | #05–#09 | Induction heads, zero vs. mean ablation, activation patching (IOI), path patching through Q/K/V, minimal circuit recovery |
   | **Features** | #10–#13 | Linear probes, superposition in toy models, SAE reconstruction, clamping SAE features to steer |
   | **Safety** | #14–#16 | Refusal direction extraction, backdoor trigger localization, prompt-injection override detection |
-  | **Tracing** | #17–#20 | Module 5: circuit tracing and production monitors (see below) |
+  | **Tracing** | #17–#20 | JumpReLU cross-layer transcoders, Euler attribution edges, graph pruning & faithfulness, 1%-FPR deception probe monitors |
+  | **Auditing** | #21–#24 | Tuned Lens & residual drift, Crosscoder base-vs-chat model diffing, ROME rank-1 MLP fact editing, LEACE linear concept erasure |
+  | **Frontier** | #25–#28 | Feature absorption & splitting audits, Delphi-style auto-interp scoring, unfaithful CoT auditing, noise-injection sandbagging detection |
 
-- **Module 5: Circuit Tracing & Production Monitors** (#17–#20), based on 2025–2026 industry techniques:
-  - **#17 JumpReLU Cross-Layer Transcoder**: JumpReLU encoding, cross-layer MLP decoding, L0 sparsity, fraction of variance explained, and error-node extraction.
-  - **#18 Local Replacement & Attribution Edges**: direct linear attribution edges between tokens, features, error nodes and target logits, checked against Euler's decomposition identity.
-  - **#19 Attribution Graph Pruning & Faithfulness**: cumulative influence via \((I - A_{norm})^{-1}\), pruning to a minimal influential circuit, and causal verification by feature ablation.
-  - **#20 Production Deception Probe Monitor**: a multi-layer ridge probe ensemble calibrated to a 1% false-positive rate on benign traffic, scored on AUROC and TPR @ 1% FPR.
+- **Real-World Production Bridge** (`/guide#production-bridge`):
+  - **8-primitive Rosetta Stone** translating every Glassbox primitive into live-verified `TransformerLens`, `nnsight`, `SAELens`, and `circuit-tracer` code (tested on `google/gemma-3-270m`).
+  - **4 End-to-End Job Playbooks** covering production model auditing, circuit tracing, concept erasure, and safety evaluation on Gemma 3, Llama 3, and Qwen.
+  - **8 Field Guide Deep Dives** covering Modules 6 & 7 with exact equations, failure modes, and primary paper citations.
 
-- **Access model**: 13 challenges are playable instantly as a guest. The 7 advanced challenges (#08, #09, #11, #12, #13, #15, #16) unlock for free by signing in with email; progress syncs to the cloud for signed-in users and guest progress is kept in `localStorage`.
+- **Access model**: 15 challenges are playable instantly as a guest (at least 1 in every track: #01–#07, #10, #14, #17–#20, #21, #25). The 13 advanced challenges (#08, #09, #11–#13, #15, #16, #22–#24, #26–#28) unlock for free by signing in with email; progress syncs to the cloud for signed-in users and guest progress is kept in `localStorage`.
 
 ## Interactive visualizers
 
@@ -37,7 +38,7 @@ The workbench renders telemetry from each run in tabs below the editor:
 
 - **Frontend**: React 18, TypeScript, Vite 6, Tailwind CSS, Lucide icons.
 - **Python runtime**: [Pyodide](https://pyodide.org/) v0.26.4 with NumPy, loaded from a CDN and run inside a **Web Worker** so long-running code does not freeze the UI.
-- **Model library**: `src/python/glassbox.py` defines deterministic micro-transformers, toy superposition models, pretrained SAEs and cross-layer transcoders with hook points and an activation cache.
+- **Model library**: `src/python/glassbox.py` defines deterministic micro-transformers, toy superposition models, pretrained SAEs, cross-layer transcoders, and Module 6/7 auditing suites with hook points and an activation cache.
 - **Grader**: `src/python/grader.py` runs each submission against visible tests ("Run") and additional hidden tests ("Submit") and returns telemetry for the visualizers.
 - **Accounts & progress**: Supabase Auth (email magic link or password) and a per-user progress table protected by row-level security. The browser only uses Supabase's public publishable key.
 - **Hosting**: static build deployed to Vercel (`vercel.json` handles SPA rewrites, caching and security headers).
@@ -45,15 +46,16 @@ The workbench renders telemetry from each run in tabs below the editor:
 ```
 glassbox/
 ├── docs/                      # research notes
-├── public/                    # static assets, robots.txt, sitemap.xml
+├── public/                    # static assets, robots.txt, sitemap.xml (34 URLs)
 ├── scripts/verify-sitemap.mjs # checks every challenge is listed in the sitemap
 ├── src/
+│   ├── bridge/                # Real-World Production Bridge data, deep dives & UI
 │   ├── components/            # UI components and visualizers
 │   ├── config/                # public client configuration
-│   ├── data/                  # challenge index and problem statements
+│   ├── data/                  # challenge index and problem statements (#01–#28)
 │   ├── lib/                   # auth, progress, cloud sync, telemetry
 │   ├── pages/                 # landing, problems, workbench, paths, guide, pricing, profile
-│   ├── python/                # glassbox.py (models) and grader.py
+│   ├── python/                # glassbox.py (models) and grader.py (28 graders)
 │   └── worker/                # Pyodide Web Worker and React hook
 └── index.html
 ```
@@ -71,7 +73,8 @@ npm run verify:sitemap  # assert every challenge has a /workbench/<id> sitemap e
 
 ## Research
 
-The background research behind Module 5 (cross-layer transcoders and attribution graphs, JumpReLU SAEs and Gemma Scope, deception probes and monitorability, and causal evaluation of SAEs) is in [docs/industrial-interpretability-2026-research.md](docs/industrial-interpretability-2026-research.md).
+- Module 5 background research: [docs/industrial-interpretability-2026-research.md](docs/industrial-interpretability-2026-research.md)
+- Modules 6–7 & Production Bridge end-to-end mastery research: [docs/end-to-end-mastery-research.md](docs/end-to-end-mastery-research.md)
 
 ## License
 

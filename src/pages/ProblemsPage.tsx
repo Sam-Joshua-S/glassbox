@@ -11,7 +11,7 @@ import { DailyChallengeBanner } from "../components/DailyChallengeBanner";
 import type { ProgressState } from "../lib/progress";
 import type { PlanCheckoutKey } from "../config/billing";
 
-const TRACKS: ("All" | Track)[] = ["All", "Foundations", "Circuits", "Features", "Safety", "Tracing"];
+const TRACKS: ("All" | Track)[] = ["All", "Foundations", "Circuits", "Features", "Safety", "Tracing", "Auditing", "Frontier"];
 const DIFFS: ("All" | Difficulty)[] = ["All", "Easy", "Medium", "Hard"];
 
 export function ProblemsPage({
@@ -58,7 +58,7 @@ export function ProblemsPage({
         <div className="space-y-2">
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-50">Curriculum Explorer</h1>
           <p className="text-sm text-slate-400 max-w-2xl">
-            {PROBLEMS.length} mechanistic &amp; safety interpretability challenges across 5 tracks — including the new 2025–2026 Circuit Tracing &amp; Production Monitors module (#17–#20). {FREE_PLAYABLE_PROBLEMS.length} interactive problems across all 5 tracks are free to run and submit directly in your browser.
+            {PROBLEMS.length} mechanistic &amp; safety interpretability challenges across 7 tracks — from Residual Stream Foundations through Circuit Tracing (#17–#20), Model Auditing (#21–#24), and Frontier Eval Audits (#25–#28). {FREE_PLAYABLE_PROBLEMS.length} instant guest labs across all 7 tracks run directly in your browser, and all {PROBLEMS.length} unlock free with an account.
           </p>
         </div>
 

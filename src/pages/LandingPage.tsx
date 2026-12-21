@@ -76,7 +76,7 @@ export function LandingPage({
             <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-800/80 max-w-lg">
               <div>
                 <div className="font-mono text-xl font-bold text-slate-100">{FREE_PLAYABLE_PROBLEMS.length} Free</div>
-                <div className="text-xs text-slate-400">Across all 5 tracks</div>
+                <div className="text-xs text-slate-400">Across all 7 tracks</div>
               </div>
               <div>
                 <div className="font-mono text-xl font-bold text-slate-100">&lt;50ms</div>
@@ -235,10 +235,10 @@ export function LandingPage({
             Founding Member Early Access
           </div>
           <h2 className="text-2xl font-bold text-slate-50">
-            All {PROBLEMS.length} Circuits, Tracing, SAEs &amp; Safety labs are live — free with an account
+            All {PROBLEMS.length} Circuits, Tracing, Auditing &amp; Frontier labs are live — free with an account
           </h2>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Play {FREE_PLAYABLE_PROBLEMS.length} labs instantly as a guest, sign in free to unlock the remaining 7 advanced labs with cloud sync, or join the Founding Member waitlist ($49) for upcoming packs.
+            Play {FREE_PLAYABLE_PROBLEMS.length} labs instantly as a guest across all 7 tracks, sign in free to unlock the remaining {PROBLEMS.length - FREE_PLAYABLE_PROBLEMS.length} advanced labs with cloud sync, or join the Founding Member waitlist ($49) for upcoming packs.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">

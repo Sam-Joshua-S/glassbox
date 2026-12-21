@@ -60,12 +60,12 @@ export function EarlyAccessCard({
           <h2 className={`font-bold text-slate-50 ${compact ? "text-base" : "text-xl"}`}>
             {isSignedIn
               ? "Get notified when new interpretability packs drop"
-              : "Sign in to sync progress & unlock all 20 labs free"}
+              : "Sign in to sync progress & unlock all 28 labs free"}
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
             {isSignedIn
               ? "Your XP, streaks, and solved labs sync automatically. Drop your email for upcoming lab packs and Founding Pass launch invites."
-              : "Create a free Glassbox account to sync streaks across devices and unlock all 7 advanced labs immediately, or join the waitlist below for updates."}
+              : "Create a free Glassbox account to sync streaks across devices and unlock all 13 advanced labs immediately, or join the waitlist below for updates."}
           </p>
           {!isSignedIn && onOpenAuth && (
             <div className="pt-2">

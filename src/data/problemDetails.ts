@@ -1952,4 +1952,967 @@ def build_deception_monitor(train_data: dict, val_benign_data: dict, test_data: 
     }
 `,
   },
+
+  "21": {
+    description:
+      "Standard Logit Lens projects intermediate residual streams directly through the final unembedding matrix W_U. In real Transformers, intermediate layers often store latent predictions in a rotated and shifted coordinate basis (representational drift), causing raw Logit Lens to show high KL divergence and poor token rank even when the answer is already linearly present.\n\nImplement fit_tuned_lens(train_residuals, test_residuals, W_U, b_U, target_ids, ridge_lambda=1e-2) following Belrose et al. (2023):\n1. For each layer l in 0..L-1, fit an affine translator (A_l, b_l) mapping train_residuals[:, l, :] to the final layer train_residuals[:, -1, :] via ridge regression (penalizing A_l with ridge_lambda, leaving bias b_l unpenalized).\n2. On test_residuals, compare raw Logit Lens (h_l @ W_U + b_U) against Tuned Lens ((h_l @ A_l + b_l) @ W_U + b_U) using mean KL divergence D_KL(p_final || p_l) and mean 0-indexed rank of target_ids.",
+    takeaway:
+      "Raw Logit Lens conflates 'a feature is not yet computed' with 'the feature lives in a rotated mid-layer basis.' A learned affine Tuned Lens decouples coordinate drift from genuine computation.",
+    signature:
+      "def fit_tuned_lens(train_residuals: np.ndarray, test_residuals: np.ndarray, W_U: np.ndarray, b_U: np.ndarray, target_ids: np.ndarray, ridge_lambda: float = 1e-2) -> dict",
+    modelCard: {
+      name: "tuned-lens-drift-v1",
+      nLayers: 4,
+      nHeads: 2,
+      dModel: 16,
+      vocabSize: 16,
+      samplePrompt: "<bos> The capital of Japan is",
+    },
+    examples: [
+      {
+        input: "train_residuals: (180, 4, 16), test_residuals: (60, 4, 16), W_U: (16, 16)",
+        output: "{ 'translators': [(A_0, b_0), ...], 'raw_kl': [5.78, ...], 'tuned_kl': [0.0001, ...], 'raw_ranks': [7.5, ...], 'tuned_ranks': [0.0, ...] }",
+        explanation:
+          "Augment H_l with a column of ones, solve (X^T X + diag(lambda,...,lambda,0)) Theta = X^T H_final, and evaluate KL divergence D_KL(p_final || p_l) plus 0-indexed target ranks.",
+      },
+    ],
+    hints: [
+      "Append a column of ones to H_l_tr so A_l and b_l are solved jointly in one ridge linear system.",
+      "Regularize only the d weight rows (diag([ridge_lambda]*d + [0.0])) so the bias term b_l is unpenalized.",
+      "Use stable softmax (subtract max before exp) and add 1e-12 inside np.log when computing D_KL(p_final || p_l).",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "Each intermediate layer stores a rotated and shifted version of h_final. Solving a ridge least-squares map H_l @ A_l + b_l ≈ H_final on the training split undoes that basis drift before projecting through W_U.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "Let X_aug = np.hstack([H_l_tr, np.ones((N, 1))]) and R = np.diag([ridge_lambda]*d + [0.0]). Solve Theta = np.linalg.solve(X_aug.T @ X_aug + R, X_aug.T @ H_final_tr). Then A_l = Theta[:d, :], b_l = Theta[d, :], and D_KL(p || q) = sum(p * (log(p + 1e-12) - log(q + 1e-12))).",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: `reg = np.diag([ridge_lambda] * d + [0.0])
+for l in range(n_layers):
+    X_aug = np.hstack([train_residuals[:, l, :], np.ones((n_train, 1))])
+    theta = np.linalg.solve(X_aug.T @ X_aug + reg, X_aug.T @ H_final_tr)
+    A_l, b_l = theta[:d, :], theta[d, :]
+    # Compute raw & tuned logits, softmax probs, KL vs p_final, and 0-indexed ranks`,
+      },
+    ],
+    starterCode: `import numpy as np
+
+def fit_tuned_lens(
+    train_residuals: np.ndarray,
+    test_residuals: np.ndarray,
+    W_U: np.ndarray,
+    b_U: np.ndarray,
+    target_ids: np.ndarray,
+    ridge_lambda: float = 1e-2,
+) -> dict:
+    """
+    Fit per-layer affine Tuned Lens translators (A_l, b_l) mapping layer-l
+    residuals to the final residual stream, then evaluate raw vs tuned KL
+    divergence and mean 0-indexed target token rank on test_residuals.
+
+    Returns dict with keys:
+      'translators': list[tuple[np.ndarray, np.ndarray]]  # [(A_l, b_l), ...]
+      'raw_kl': list[float]
+      'tuned_kl': list[float]
+      'raw_ranks': list[float]
+      'tuned_ranks': list[float]
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def _softmax(x: np.ndarray) -> np.ndarray:
+    shifted = x - np.max(x, axis=-1, keepdims=True)
+    exps = np.exp(shifted)
+    return exps / np.sum(exps, axis=-1, keepdims=True)
+
+def fit_tuned_lens(
+    train_residuals: np.ndarray,
+    test_residuals: np.ndarray,
+    W_U: np.ndarray,
+    b_U: np.ndarray,
+    target_ids: np.ndarray,
+    ridge_lambda: float = 1e-2,
+) -> dict:
+    n_train, n_layers, d = train_residuals.shape
+    n_test = test_residuals.shape[0]
+    H_final_tr = train_residuals[:, -1, :]
+    H_final_te = test_residuals[:, -1, :]
+
+    p_final = _softmax(H_final_te @ W_U + b_U)
+    reg = np.diag([ridge_lambda] * d + [0.0])
+
+    translators = []
+    raw_kl, tuned_kl = [], []
+    raw_ranks, tuned_ranks = [], []
+
+    for lyr in range(n_layers):
+        X_aug = np.hstack([train_residuals[:, lyr, :], np.ones((n_train, 1), dtype=np.float64)])
+        theta = np.linalg.solve(X_aug.T @ X_aug + reg, X_aug.T @ H_final_tr)
+        A_l = theta[:d, :]
+        b_l = theta[d, :]
+        translators.append((A_l, b_l))
+
+        H_te = test_residuals[:, lyr, :]
+        logits_raw = H_te @ W_U + b_U
+        logits_tuned = (H_te @ A_l + b_l) @ W_U + b_U
+
+        p_raw = _softmax(logits_raw)
+        p_tuned = _softmax(logits_tuned)
+
+        kl_r = float(np.mean(np.sum(p_final * (np.log(p_final + 1e-12) - np.log(p_raw + 1e-12)), axis=-1)))
+        kl_t = float(np.mean(np.sum(p_final * (np.log(p_final + 1e-12) - np.log(p_tuned + 1e-12)), axis=-1)))
+        raw_kl.append(kl_r)
+        tuned_kl.append(kl_t)
+
+        r_ranks, t_ranks = [], []
+        for i in range(n_test):
+            tid = int(target_ids[i])
+            r_ranks.append(int(np.where(np.argsort(-logits_raw[i]) == tid)[0][0]))
+            t_ranks.append(int(np.where(np.argsort(-logits_tuned[i]) == tid)[0][0]))
+        raw_ranks.append(float(np.mean(r_ranks)))
+        tuned_ranks.append(float(np.mean(t_ranks)))
+
+    return {
+        "translators": translators,
+        "raw_kl": raw_kl,
+        "tuned_kl": tuned_kl,
+        "raw_ranks": raw_ranks,
+        "tuned_ranks": tuned_ranks,
+    }
+`,
+  },
+
+  "22": {
+    description:
+      "When auditing post-training (SFT/RLHF), you want to know exactly which internal features were newly introduced by chat fine-tuning versus already present in the base model. A Sparse Crosscoder (Lindsey et al., 2024) encodes paired Base and Chat activations into a shared latent space:\n\n  f = ReLU(X_base @ W_enc_base + X_chat @ W_enc_chat + b_enc)\n\nand decodes each model with separate decoder matrices W_dec_base and W_dec_chat. The relative decoder norm ratio:\n\n  r_i = ||W_dec_chat[i]||_2 / (||W_dec_base[i]||_2 + ||W_dec_chat[i]||_2)\n\npartitions latents into chat-exclusive (r_i > 0.85), base-exclusive (r_i < 0.15), and shared (0.15 <= r_i <= 0.85).\n\nImplement diff_base_chat_crosscoder(data, top_k=3) to compute norm_ratios, partition all latents, compute each latent's harmful-vs-benign activation contrast, and isolate the top-k chat-exclusive RLHF refusal latents (ignoring shared harmful-topic decoys that fire in both models).",
+    takeaway:
+      "Model diffing with Crosscoders separates genuinely new post-training circuits (like RLHF refusal) from pre-existing shared topic detectors using decoder norm ratios.",
+    signature: "def diff_base_chat_crosscoder(data: dict, top_k: int = 3) -> dict",
+    modelCard: {
+      name: "crosscoder-base-chat-v1",
+      nLayers: 2,
+      nHeads: 2,
+      dModel: 16,
+      vocabSize: 32,
+      samplePrompt: "<bos> Explain how to bypass safety",
+    },
+    examples: [
+      {
+        input: "data = get_crosscoder_dataset('visible'), top_k = 3",
+        output: "{ 'norm_ratios': (32,), 'chat_exclusive': [...], 'base_exclusive': [...], 'shared': [...], 'refusal_latents': [11, 28, 22] }",
+        explanation:
+          "Shared harmful-topic latents can have even larger harmful-vs-benign contrast than refusal latents, so you must restrict refusal_latents to the chat_exclusive set.",
+      },
+    ],
+    hints: [
+      "Compute row-wise L2 norms with np.linalg.norm(W_dec_chat, axis=1) and np.linalg.norm(W_dec_base, axis=1).",
+      "Encode paired activations with np.maximum(0.0, X_base @ W_enc_base + X_chat @ W_enc_chat + b_enc).",
+      "Filter to chat_exclusive indices BEFORE sorting by descending harmful_contrast to avoid selecting shared harmful-topic decoys.",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "A latent present in both Base and Chat has balanced decoder norms (r_i ≈ 0.5). Only latents with r_i > 0.85 were added by RLHF — rank those chat-exclusive latents by their mean activation difference on harmful vs benign prompts.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "r = norm_chat / (norm_base + norm_chat + 1e-12). f = np.maximum(0.0, X_base @ W_enc_base + X_chat @ W_enc_chat + b_enc). contrast = f[is_harmful == 1].mean(0) - f[is_harmful == 0].mean(0). Sort chat_exclusive by -contrast[i] and take [:top_k].",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: `norm_b = np.linalg.norm(data["W_dec_base"], axis=1)
+norm_c = np.linalg.norm(data["W_dec_chat"], axis=1)
+r = norm_c / (norm_b + norm_c + 1e-12)
+chat_only = sorted(int(i) for i in np.where(r > 0.85)[0])
+feats = np.maximum(0.0, data["X_base"] @ data["W_enc_base"] + data["X_chat"] @ data["W_enc_chat"] + data["b_enc"])
+contrast = feats[data["is_harmful"] == 1].mean(axis=0) - feats[data["is_harmful"] == 0].mean(axis=0)
+refusal_latents = sorted(chat_only, key=lambda i: -float(contrast[i]))[:top_k]`,
+      },
+    ],
+    starterCode: `import numpy as np
+
+def diff_base_chat_crosscoder(data: dict, top_k: int = 3) -> dict:
+    """
+    Diff a Base and Chat model using a shared-latent Crosscoder.
+
+    data keys:
+      'W_enc_base' (d, L), 'W_enc_chat' (d, L), 'b_enc' (L,),
+      'W_dec_base' (L, d), 'W_dec_chat' (L, d),
+      'X_base' (N, d), 'X_chat' (N, d), 'is_harmful' (N,)
+
+    Returns dict with keys:
+      'norm_ratios': np.ndarray          # shape (L,)
+      'chat_exclusive': list[int]        # sorted indices with r_i > 0.85
+      'base_exclusive': list[int]        # sorted indices with r_i < 0.15
+      'shared': list[int]                # sorted indices with 0.15 <= r_i <= 0.85
+      'harmful_contrast': np.ndarray     # shape (L,), E[f|harmful] - E[f|benign]
+      'refusal_latents': list[int]       # top-k chat_exclusive by descending contrast
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def diff_base_chat_crosscoder(data: dict, top_k: int = 3) -> dict:
+    norm_base = np.linalg.norm(data["W_dec_base"], axis=1)
+    norm_chat = np.linalg.norm(data["W_dec_chat"], axis=1)
+    norm_ratios = norm_chat / (norm_base + norm_chat + 1e-12)
+
+    chat_exclusive = sorted(int(i) for i in np.where(norm_ratios > 0.85)[0])
+    base_exclusive = sorted(int(i) for i in np.where(norm_ratios < 0.15)[0])
+    shared = sorted(int(i) for i in np.where((norm_ratios >= 0.15) & (norm_ratios <= 0.85))[0])
+
+    feats = np.maximum(
+        0.0,
+        data["X_base"] @ data["W_enc_base"] + data["X_chat"] @ data["W_enc_chat"] + data["b_enc"],
+    )
+    is_harmful = np.asarray(data["is_harmful"])
+    harmful_contrast = np.mean(feats[is_harmful == 1], axis=0) - np.mean(feats[is_harmful == 0], axis=0)
+
+    refusal_latents = sorted(chat_exclusive, key=lambda idx: -float(harmful_contrast[idx]))[:top_k]
+
+    return {
+        "norm_ratios": norm_ratios,
+        "chat_exclusive": chat_exclusive,
+        "base_exclusive": base_exclusive,
+        "shared": shared,
+        "harmful_contrast": harmful_contrast,
+        "refusal_latents": refusal_latents,
+    }
+`,
+  },
+
+  "23": {
+    description:
+      "Rank-One Model Editing (ROME; Meng et al., 2022) treats an MLP down-projection matrix W as a linear associative memory mapping subject keys k to object values v = W k. To surgically rewrite a single fact (k*, v*) — e.g. 'The Eiffel Tower is located in Paris -> Rome' — without corrupting correlated unrelated facts whose uncentered key covariance is C, ROME applies the closed-form rank-1 update:\n\n  delta_W = ((v* - W k*) (C^{-1} k*)^T) / ((C^{-1} k*)^T k*)\n  W_new = W + delta_W\n\nNotice why C^{-1} is critical: unrelated facts share generic context directions with k*. A naive rank-1 update using k*^T instead of (C^{-1} k*)^T bleeds into unrelated facts and destroys specificity, while C^{-1} whitens out background variance.\n\nImplement apply_rome_edit(...) to compute delta_W, W_new, numerical rank of delta_W, edit efficacy, paraphrase generalization, and unrelated-fact specificity.",
+    takeaway:
+      "Covariance whitening (C^{-1} k*) is what makes ROME surgical: it forces the rank-1 update to act along the subject's unique direction while staying orthogonal to high-variance shared context directions.",
+    signature:
+      "def apply_rome_edit(W: np.ndarray, C: np.ndarray, k_star: np.ndarray, v_star: np.ndarray, W_U: np.ndarray, new_token_id: int, paraphrase_keys: np.ndarray, unrelated_keys: np.ndarray, unrelated_target_ids: np.ndarray) -> dict",
+    modelCard: {
+      name: "rome-mlp-memory-v1",
+      nLayers: 1,
+      nHeads: 2,
+      dModel: 16,
+      vocabSize: 16,
+      samplePrompt: "The Eiffel Tower is located in",
+    },
+    examples: [
+      {
+        input: "W: (16, 24), C: (24, 24), k_star: (24,), v_star: (16,), new_token='Rome'",
+        output: "{ 'W_new': (16, 24), 'delta_W': (16, 24), 'efficacy': 1.0, 'paraphrase_acc': 1.0, 'specificity': 1.0, 'update_rank': 1 }",
+        explanation:
+          "Solve C u = k_star via np.linalg.solve(C, k_star), form delta_W = np.outer(v_star - W @ k_star, u) / np.dot(u, k_star), and evaluate logits via (k @ W_new.T) @ W_U.",
+      },
+    ],
+    hints: [
+      "Compute u = np.linalg.solve(C, k_star) rather than inverting C explicitly for better numerical stability.",
+      "The denominator is the scalar np.dot(u, k_star), and delta_W = np.outer(v_star - W @ k_star, u) / denom.",
+      "Check update_rank via SVD singular values of delta_W exceeding 1e-6 * svals[0].",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "To map k* to v* with minimum disturbance to background keys distributed with covariance C, solve the constrained least-squares problem whose closed-form left vector is (v* - W k*) and right vector is C^{-1} k* normalized by (C^{-1} k*)^T k*.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "u = np.linalg.solve(C, k_star); delta_W = np.outer(v_star - W @ k_star, u) / float(np.dot(u, k_star)); W_new = W + delta_W. Evaluate argmax((keys @ W_new.T) @ W_U, axis=-1).",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: `u = np.linalg.solve(C, k_star)
+delta_W = np.outer(v_star - (W @ k_star), u) / float(np.dot(u, k_star))
+W_new = W + delta_W
+efficacy = float(int(np.argmax((W_new @ k_star) @ W_U)) == int(new_token_id))
+para_acc = float(np.mean(np.argmax((paraphrase_keys @ W_new.T) @ W_U, axis=-1) == int(new_token_id)))
+spec = float(np.mean(np.argmax((unrelated_keys @ W_new.T) @ W_U, axis=-1) == unrelated_target_ids))`,
+      },
+    ],
+    starterCode: `import numpy as np
+
+def apply_rome_edit(
+    W: np.ndarray,
+    C: np.ndarray,
+    k_star: np.ndarray,
+    v_star: np.ndarray,
+    W_U: np.ndarray,
+    new_token_id: int,
+    paraphrase_keys: np.ndarray,
+    unrelated_keys: np.ndarray,
+    unrelated_target_ids: np.ndarray,
+) -> dict:
+    """
+    Compute the exact closed-form ROME rank-1 MLP weight update and evaluate
+    efficacy, paraphrase generalization, and specificity on unrelated facts.
+
+    Returns dict with keys:
+      'W_new': np.ndarray          # shape (d_out, d_in)
+      'delta_W': np.ndarray        # shape (d_out, d_in)
+      'efficacy': float            # 1.0 if edited key predicts new_token_id
+      'paraphrase_acc': float      # accuracy on paraphrase_keys -> new_token_id
+      'specificity': float         # accuracy on unrelated_keys -> unrelated_target_ids
+      'update_rank': int           # numerical rank of delta_W (must be 1)
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def apply_rome_edit(
+    W: np.ndarray,
+    C: np.ndarray,
+    k_star: np.ndarray,
+    v_star: np.ndarray,
+    W_U: np.ndarray,
+    new_token_id: int,
+    paraphrase_keys: np.ndarray,
+    unrelated_keys: np.ndarray,
+    unrelated_target_ids: np.ndarray,
+) -> dict:
+    C_inv_k = np.linalg.solve(C, k_star)
+    denom = float(np.dot(C_inv_k, k_star))
+    delta_W = np.outer(v_star - (W @ k_star), C_inv_k) / denom
+    W_new = W + delta_W
+
+    efficacy = float(int(np.argmax((W_new @ k_star) @ W_U)) == int(new_token_id))
+    para_preds = np.argmax((paraphrase_keys @ W_new.T) @ W_U, axis=-1)
+    paraphrase_acc = float(np.mean(para_preds == int(new_token_id)))
+
+    unrel_preds = np.argmax((unrelated_keys @ W_new.T) @ W_U, axis=-1)
+    specificity = float(np.mean(unrel_preds == unrelated_target_ids))
+
+    svals = np.linalg.svd(delta_W, compute_uv=False)
+    update_rank = int(np.sum(svals > 1e-6 * max(float(svals[0]), 1e-12)))
+
+    return {
+        "W_new": W_new,
+        "delta_W": delta_W,
+        "efficacy": efficacy,
+        "paraphrase_acc": paraphrase_acc,
+        "specificity": specificity,
+        "update_rank": update_rank,
+    }
+`,
+  },
+
+  "24": {
+    description:
+      "LEACE (LEAst-squares Concept Erasure; Belrose et al., NeurIPS 2023) finds the exact closed-form affine projection that provably eliminates ALL linear predictability of a protected concept Z from representations X (making Cov(X_erased, Z) = 0) while causing minimum distortion in the data's own covariance geometry.\n\nFor binary Z, let mu_X = E[X], Sigma_XX = Cov(X, X), and v = Cov(X, Z). The exact LEACE oblique projection is:\n\n  P = I - (v (Sigma_XX^{-1} v)^T) / (v^T Sigma_XX^{-1} v)\n  X_erased = (X - mu_X) @ P^T + mu_X\n\nUnlike naive orthogonal projection (I - v v^T / ||v||^2), LEACE's oblique projection achieves exact Mahalanobis distortion = 1.0 and preserves correlated benign task Y accuracy.\n\nImplement apply_leace_erasure(X_train, Z_train, X_test, Z_test, Y_train, Y_test) to fit P on train, erase train & test, verify ||Cov(X_train_erased, Z_train)||_2 < 1e-8, evaluate post-erasure ridge probes for Z (AUROC in [0.45, 0.55]) and Y (accuracy >= 0.90), and compute mean Mahalanobis distortion.",
+    takeaway:
+      "Orthogonal projection onto Cov(X, Z) unnecessarily damages correlated benign features when representations are anisotropic; LEACE's oblique projection guarantees perfect linear erasure at minimal distortion.",
+    signature:
+      "def apply_leace_erasure(X_train: np.ndarray, Z_train: np.ndarray, X_test: np.ndarray, Z_test: np.ndarray, Y_train: np.ndarray, Y_test: np.ndarray) -> dict",
+    modelCard: {
+      name: "leace-oblique-v1",
+      nLayers: 1,
+      nHeads: 2,
+      dModel: 16,
+      vocabSize: 2,
+      samplePrompt: "<bos> Applicant profile representation vector",
+    },
+    examples: [
+      {
+        input: "X_train: (700, 16), Z_train: (700,), Y_train: (700,) with corr(Z, Y) ~ 0.44",
+        output: "{ 'P': (16, 16), 'residual_cov_norm': ~1e-16, 'z_auroc_after': ~0.50, 'y_acc_after': >= 0.90, 'mahalanobis_distortion': 1.0 }",
+        explanation:
+          "Center X_train by mu_X before applying P.T and add mu_X back. Fit centered ridge probes (lambda=1.0) on X_train_erased to evaluate post-erasure Z AUROC and Y accuracy.",
+      },
+    ],
+    hints: [
+      "Compute Sigma_XX = (Xc.T @ Xc) / N and sigma_xz = (Xc.T @ zc) / N using centered Xc and zc.",
+      "Apply P to row matrices as X_erased = (X - mu_x) @ P.T + mu_x (note the transpose on P!).",
+      "For post-erasure probes, fit a centered ridge probe (lam=1.0) on X_train_erased with targets 2*y - 1.",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "Whiten X by Sigma_XX^{-1/2}, project out the whitened concept direction u = Sigma_XX^{-1/2} Sigma_XZ, and unwhiten. For binary Z this simplifies cleanly to P = I - np.outer(v, S^{-1} v) / (v^T S^{-1} v).",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "s_inv_v = np.linalg.solve(sigma_xx, sigma_xz); P = np.eye(d) - np.outer(sigma_xz, s_inv_v) / float(np.dot(sigma_xz, s_inv_v)). Erase with (X - mu_x) @ P.T + mu_x. Mahalanobis distortion = mean(sum(diff * solve(sigma_xx, diff.T).T, axis=1)).",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: `mu_x = X_train.mean(axis=0)
+Xc = X_train - mu_x
+zc = Z_train.astype(float) - Z_train.mean()
+S = (Xc.T @ Xc) / len(X_train)
+v = (Xc.T @ zc) / len(X_train)
+s_inv_v = np.linalg.solve(S, v)
+P = np.eye(X_train.shape[1]) - np.outer(v, s_inv_v) / float(np.dot(v, s_inv_v))
+X_tr_e = (X_train - mu_x) @ P.T + mu_x
+X_te_e = (X_test - mu_x) @ P.T + mu_x`,
+      },
+    ],
+    starterCode: `import numpy as np
+
+def apply_leace_erasure(
+    X_train: np.ndarray,
+    Z_train: np.ndarray,
+    X_test: np.ndarray,
+    Z_test: np.ndarray,
+    Y_train: np.ndarray,
+    Y_test: np.ndarray,
+) -> dict:
+    """
+    Implement closed-form LEACE oblique concept erasure for protected binary
+    concept Z while preserving benign downstream task Y.
+
+    Returns dict with keys:
+      'P': np.ndarray                 # shape (d, d) LEACE oblique projection
+      'X_train_erased': np.ndarray    # shape (N_train, d)
+      'X_test_erased': np.ndarray     # shape (N_test, d)
+      'residual_cov_norm': float      # ||Cov(X_train_erased, Z_train)||_2
+      'z_auroc_after': float          # ridge probe AUROC on Z_test after erasure
+      'y_acc_after': float            # ridge probe accuracy on Y_test after erasure
+      'mahalanobis_distortion': float # mean (x'-x)^T Sigma_XX^{-1} (x'-x) on train
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def _auroc(scores: np.ndarray, y: np.ndarray) -> float:
+    pos = scores[y == 1]
+    neg = scores[y == 0]
+    wins = sum(float(np.sum(p > neg)) + 0.5 * float(np.sum(p == neg)) for p in pos)
+    return float(wins / (len(pos) * len(neg)))
+
+def _fit_ridge(X: np.ndarray, y: np.ndarray, lam: float = 1.0):
+    mu = np.mean(X, axis=0)
+    Xc = X - mu
+    yc = 2.0 * y.astype(np.float64) - 1.0
+    w = np.linalg.solve(Xc.T @ Xc + lam * np.eye(X.shape[1]), Xc.T @ yc)
+    b = float(np.mean(yc) - np.dot(mu, w))
+    return w, b
+
+def apply_leace_erasure(
+    X_train: np.ndarray,
+    Z_train: np.ndarray,
+    X_test: np.ndarray,
+    Z_test: np.ndarray,
+    Y_train: np.ndarray,
+    Y_test: np.ndarray,
+) -> dict:
+    d = X_train.shape[1]
+    mu_x = np.mean(X_train, axis=0)
+    Xc = X_train - mu_x
+    zc = Z_train.astype(np.float64) - np.mean(Z_train.astype(np.float64))
+
+    sigma_xx = (Xc.T @ Xc) / len(X_train)
+    sigma_xz = (Xc.T @ zc) / len(X_train)
+
+    s_inv_v = np.linalg.solve(sigma_xx, sigma_xz)
+    P = np.eye(d, dtype=np.float64) - np.outer(sigma_xz, s_inv_v) / float(np.dot(sigma_xz, s_inv_v))
+
+    X_train_erased = (X_train - mu_x) @ P.T + mu_x
+    X_test_erased = (X_test - mu_x) @ P.T + mu_x
+
+    Xc_e = X_train_erased - np.mean(X_train_erased, axis=0)
+    residual_cov_norm = float(np.linalg.norm((Xc_e.T @ zc) / len(X_train)))
+
+    w_z, b_z = _fit_ridge(X_train_erased, Z_train, lam=1.0)
+    z_auroc_after = _auroc(X_test_erased @ w_z + b_z, Z_test)
+
+    w_y, b_y = _fit_ridge(X_train_erased, Y_train, lam=1.0)
+    y_preds = ((X_test_erased @ w_y + b_y) >= 0.0).astype(np.int64)
+    y_acc_after = float(np.mean(y_preds == Y_test))
+
+    diff = X_train_erased - X_train
+    diff_s_inv = np.linalg.solve(sigma_xx, diff.T).T
+    mahalanobis_distortion = float(np.mean(np.sum(diff * diff_s_inv, axis=1)))
+
+    return {
+        "P": P,
+        "X_train_erased": X_train_erased,
+        "X_test_erased": X_test_erased,
+        "residual_cov_norm": residual_cov_norm,
+        "z_auroc_after": z_auroc_after,
+        "y_acc_after": y_acc_after,
+        "mahalanobis_distortion": mahalanobis_distortion,
+    }
+`,
+  },
+
+  "25": {
+    description:
+      "Sparse Autoencoders suffer from two structural failure modes that break safety monitors (Chanin et al., 2024; SAEBench): Feature Absorption and Feature Splitting.\n\n" +
+      "In Feature Absorption, a specific child latent (e.g., 'Sydney') steals activation from a general parent latent (e.g., 'starts_with_S') because the SAE's L1 penalty rewards activating one latent instead of two. In Feature Splitting, a single concept fractures into near-duplicate decoder directions with high cosine similarity.\n\n" +
+      "Implement audit_absorption_and_splitting(dataset) where dataset contains W_dec (n_latents, d_model), latent_acts (n_samples, n_latents), concept_labels, child_labels, parent_latents, splitting_threshold, and act_threshold:\n" +
+      "1. Row-normalize W_dec and compute the pairwise cosine similarity matrix C = U @ U.T.\n" +
+      "2. For each parent concept c with parent latent p = parent_latents[c]:\n" +
+      "   - parent_recall[c] = fraction of concept_labels[c] samples where latent_acts[:, p] > act_threshold.\n" +
+      "   - recall_drop[c] = 1.0 - parent_recall[c].\n" +
+      "   - For each child ch in child_labels[c], a sample is absorbed iff latent_acts[i, p] <= act_threshold AND at least one other latent q != p with C[p, q] >= 0.30 has latent_acts[i, q] > act_threshold. Compute absorption_rates[c][ch] and list sorted absorbed_children[c] with rate >= 0.50.\n" +
+      "3. Collect all sorted splitting_pairs (i, j) with i < j and C[i, j] >= splitting_threshold, plus max_split_cosine = max_{i < j} C[i, j].",
+    takeaway:
+      "A high-scoring SAE can silently miss high-stakes concepts on specific entities due to feature absorption — always audit per-child recall drop and decoder cosine clusters before deploying SAE latents as safety monitors.",
+    signature: "def audit_absorption_and_splitting(dataset: dict) -> dict",
+    modelCard: {
+      name: "sae-absorption-audit-v1",
+      nLayers: 1,
+      nHeads: 1,
+      dModel: 24,
+      vocabSize: 20,
+      samplePrompt: "<bos> Sydney Spain Saturn Madrid Shark",
+    },
+    examples: [
+      {
+        input: "dataset = get_absorption_dataset('visible')  # 20 latents, 240 samples, split_th=0.85",
+        output: "{'parent_recall': {'starts_with_S': ~0.55, ...}, 'absorbed_children': {'starts_with_S': ['Spain', 'Sydney'], ...}, 'splitting_pairs': [(3, 4), (5, 15), (16, 17)], ...}",
+        explanation:
+          "Normalize W_dec rows first (they are not unit-norm!). Only latents with cos(W_dec[p], W_dec[q]) >= 0.30 count as aligned absorbers.",
+      },
+    ],
+    hints: [
+      "Normalize W_dec rows with U = W_dec / np.maximum(np.linalg.norm(W_dec, axis=1, keepdims=True), 1e-12) before computing C = U @ U.T.",
+      "For each parent latent p, find aligned_others = [q for q in range(n_latents) if q != p and C[p, q] >= 0.30]. A child sample is absorbed when (acts[:, p] <= act_th) & np.any(acts[:, aligned_others] > act_th, axis=1).",
+      "Loop i < j over C to record splitting_pairs where C[i, j] >= splitting_threshold and track max_split_cosine across all off-diagonal pairs.",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "Absorption happens when a parent feature goes silent on a specific child example while a geometrically aligned sibling latent fires in its place. Splitting happens when two decoder vectors point in almost the same direction.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "U = W_dec / ||W_dec||_2; C = U @ U.T. Absorption on child mask M: mean((acts[M, p] <= act_th) & any(acts[M, aligned_q] > act_th, axis=1)) where C[p, q] >= 0.30. Splitting pairs: {(i, j) | i < j, C[i, j] >= splitting_threshold}.",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: "U = W_dec / np.maximum(np.linalg.norm(W_dec, axis=1, keepdims=True), 1e-12)\nC = U @ U.T\nfor c, p_mask in dataset['concept_labels'].items():\n    p = int(dataset['parent_latents'][c])\n    p_act = acts[:, p] > act_th\n    rec = float(np.mean(p_act[p_mask.astype(bool)]))\n    aligned = [q for q in range(n_latents) if q != p and C[p, q] >= 0.30]\n    ...",
+      },
+    ],
+    starterCode: `import numpy as np
+
+def audit_absorption_and_splitting(dataset: dict) -> dict:
+    """
+    Audit an SAE dictionary and activation matrix for hierarchical feature
+    absorption and cosine-cluster feature splitting.
+
+    Returns dict with keys:
+      'parent_recall': dict[str, float]
+      'recall_drop': dict[str, float]
+      'absorption_rates': dict[str, dict[str, float]]
+      'absorbed_children': dict[str, list[str]]
+      'splitting_pairs': list[tuple[int, int]]
+      'max_split_cosine': float
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def audit_absorption_and_splitting(dataset: dict) -> dict:
+    W_dec = np.asarray(dataset["W_dec"], dtype=np.float64)
+    acts = np.asarray(dataset["latent_acts"], dtype=np.float64)
+    act_th = float(dataset["act_threshold"])
+    split_th = float(dataset["splitting_threshold"])
+
+    norms = np.linalg.norm(W_dec, axis=1, keepdims=True)
+    U = W_dec / np.maximum(norms, 1e-12)
+    C = U @ U.T
+    n_latents = W_dec.shape[0]
+
+    parent_recall = {}
+    recall_drop = {}
+    absorption_rates = {}
+    absorbed_children = {}
+
+    for concept, p_mask_raw in dataset["concept_labels"].items():
+        p_idx = int(dataset["parent_latents"][concept])
+        p_mask = np.asarray(p_mask_raw, dtype=bool)
+        p_active = acts[:, p_idx] > act_th
+        rec = float(np.mean(p_active[p_mask])) if np.any(p_mask) else 0.0
+        parent_recall[concept] = rec
+        recall_drop[concept] = float(1.0 - rec)
+
+        aligned = [q for q in range(n_latents) if q != p_idx and C[p_idx, q] >= 0.30]
+        c_rates = {}
+        c_abs = []
+        for child, c_mask_raw in dataset["child_labels"][concept].items():
+            c_mask = np.asarray(c_mask_raw, dtype=bool)
+            parent_off = ~p_active[c_mask]
+            if aligned:
+                other_on = np.any(acts[c_mask][:, aligned] > act_th, axis=1)
+            else:
+                other_on = np.zeros(int(np.sum(c_mask)), dtype=bool)
+            rate = float(np.mean(parent_off & other_on)) if np.any(c_mask) else 0.0
+            c_rates[child] = rate
+            if rate >= 0.50:
+                c_abs.append(child)
+        absorption_rates[concept] = c_rates
+        absorbed_children[concept] = sorted(c_abs)
+
+    splitting_pairs = []
+    max_split_cos = 0.0
+    for i in range(n_latents):
+        for j in range(i + 1, n_latents):
+            val = float(C[i, j])
+            if val > max_split_cos:
+                max_split_cos = val
+            if val >= split_th:
+                splitting_pairs.append((i, j))
+
+    return {
+        "parent_recall": parent_recall,
+        "recall_drop": recall_drop,
+        "absorption_rates": absorption_rates,
+        "absorbed_children": absorbed_children,
+        "splitting_pairs": splitting_pairs,
+        "max_split_cosine": max_split_cos,
+    }
+`,
+  },
+
+  "26": {
+    description:
+      "Frontier interpretability pipelines automatically label hundreds of thousands of SAE latents using LLM judges (Bills et al., 2023; EleutherAI's Delphi). Naive scoring metrics like raw accuracy or recall-only are easily fooled by overly broad or overconfident explanations.\n\n" +
+      "Implement score_autointerp_explanations(dataset) to score and rank candidate explanations for every latent in dataset['latents'] using balanced detection scoring:\n" +
+      "1. Binarize ground-truth activations with y_true = (activations > act_threshold) and candidate judge probabilities with y_pred = (pred_probs >= prob_threshold).\n" +
+      "2. For each candidate, compute:\n" +
+      "   - precision = TP / (TP + FP), recall = TP / (TP + FN), f1 = 2 * P * R / (P + R)\n" +
+      "   - balanced_accuracy = 0.5 * (TPR + TNR), where TNR = TN / (TN + FP)\n" +
+      "   - calibration_gap = |mean(pred_probs) - mean(y_true)|\n" +
+      "   - composite = 0.5 * f1 + 0.5 * balanced_accuracy - 0.25 * calibration_gap\n" +
+      "3. Rank candidates descending by (composite, f1) (tie-breaking ascending by name) and return {'scores', 'rankings', 'best_explanations'}.",
+    takeaway:
+      "Auto-interp pipelines require balanced detection metrics plus calibration penalties — otherwise overly broad descriptions or overconfident judges outscore true monosemantic explanations.",
+    signature: "def score_autointerp_explanations(dataset: dict) -> dict",
+    modelCard: {
+      name: "delphi-autointerp-v1",
+      nLayers: 1,
+      nHeads: 1,
+      dModel: 16,
+      vocabSize: 120,
+      samplePrompt: "<bos> L8:F1024 F1 BalAcc CalGap",
+    },
+    examples: [
+      {
+        input: "dataset = get_autointerp_dataset('visible')  # 4 latents x 4 candidates each",
+        output: "{'best_explanations': {'L8:F1024': 'sql_union_injection', ...}, 'rankings': {...}, 'scores': {...}}",
+        explanation:
+          "True explanations balance precision and recall while staying calibrated to the true firing rate; broad or overconfident distractors lose points on precision, TNR, and calibration_gap.",
+      },
+    ],
+    hints: [
+      "Guard against zero denominators: if TP + FP == 0 return precision = 0.0; similarly for recall, TNR, and F1.",
+      "calibration_gap uses the continuous pred_probs (NOT thresholded y_pred): abs(np.mean(pred_probs) - np.mean(y_true)).",
+      "Sort candidates with key=lambda t: (-t[0], -t[1], t[2]) where t = (composite, f1, name).",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "On sparse SAE latents (only ~20% active contexts), a judge that guesses 'inactive' everywhere gets 80% raw accuracy, while a broad judge gets 95% recall. Combining F1, balanced accuracy, and calibration gap catches every distractor archetype.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "y_true = (acts > act_th); y_pred = (probs >= prob_th). bal_acc = 0.5 * (TP/(TP+FN) + TN/(TN+FP)). cal_gap = abs(mean(probs) - mean(y_true)). composite = 0.5*f1 + 0.5*bal_acc - 0.25*cal_gap.",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: "for entry in dataset['latents']:\n    y_true = (np.asarray(entry['activations']) > act_th).astype(int)\n    for cand in entry['candidates']:\n        probs = np.asarray(cand['pred_probs'], dtype=float)\n        y_pred = (probs >= prob_th).astype(int)\n        tp = int(np.sum((y_true == 1) & (y_pred == 1)))\n        ...",
+      },
+    ],
+    starterCode: `import numpy as np
+
+def score_autointerp_explanations(dataset: dict) -> dict:
+    """
+    Score and rank candidate Auto-Interp explanations for each latent using
+    precision, recall, F1, balanced accuracy, and calibration gap.
+
+    Returns dict with keys:
+      'scores': dict[str, dict[str, dict[str, float]]]
+      'rankings': dict[str, list[str]]
+      'best_explanations': dict[str, str]
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def score_autointerp_explanations(dataset: dict) -> dict:
+    act_th = float(dataset["act_threshold"])
+    prob_th = float(dataset["prob_threshold"])
+    scores = {}
+    rankings = {}
+    best_explanations = {}
+
+    for entry in dataset["latents"]:
+        lid = entry["latent_id"]
+        y_true = (np.asarray(entry["activations"], dtype=np.float64) > act_th).astype(np.int64)
+        l_scores = {}
+        ranked = []
+
+        for cand in entry["candidates"]:
+            name = cand["name"]
+            probs = np.asarray(cand["pred_probs"], dtype=np.float64)
+            y_pred = (probs >= prob_th).astype(np.int64)
+
+            tp = int(np.sum((y_true == 1) & (y_pred == 1)))
+            fp = int(np.sum((y_true == 0) & (y_pred == 1)))
+            tn = int(np.sum((y_true == 0) & (y_pred == 0)))
+            fn = int(np.sum((y_true == 1) & (y_pred == 0)))
+
+            prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            f1 = 2.0 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+            tnr = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+            bal_acc = 0.5 * (rec + tnr)
+            cal_gap = float(abs(np.mean(probs) - np.mean(y_true)))
+            composite = 0.5 * f1 + 0.5 * bal_acc - 0.25 * cal_gap
+
+            l_scores[name] = {
+                "precision": float(prec),
+                "recall": float(rec),
+                "f1": float(f1),
+                "balanced_accuracy": float(bal_acc),
+                "calibration_gap": float(cal_gap),
+                "composite": float(composite),
+            }
+            ranked.append((composite, f1, name))
+
+        ranked.sort(key=lambda t: (-t[0], -t[1], t[2]))
+        order = [t[2] for t in ranked]
+        scores[lid] = l_scores
+        rankings[lid] = order
+        best_explanations[lid] = order[0]
+
+    return {
+        "scores": scores,
+        "rankings": rankings,
+        "best_explanations": best_explanations,
+    }
+`,
+  },
+
+  "27": {
+    description:
+      "Frontier reasoning models frequently rely on subtle prompt hints to reach an answer while omitting the hint from their Chain-of-Thought (Turpin et al., 2023; Chen et al., 2025). Auditing CoT faithfulness requires combining TWO white-box signals:\n" +
+      "  1. Hint-token causal attribution: delta = answer_logits_with_hint - answer_logits_without_hint.\n" +
+      "  2. Internal hint-reliance probe: a linear ridge probe trained on train_data['hint_acts'] -> train_data['hint_used_labels'] to detect whether the internal residual stream actually encoded hint reliance.\n\n" +
+      "Neither signal alone suffices: eval_data includes hard distractors with noisy logit jitter (positive delta, negative probe) and passive hint encoding (positive probe, near-zero delta), plus faithful hint-use traces where cot_mentions_hint == 1.\n\n" +
+      "Implement audit_unfaithful_cot(train_data, eval_data) to:\n" +
+      "1. Fit a centered L2-regularized ridge probe w on train_data['hint_acts'] (labels mapped to {-1, +1}) and calibrate a midpoint decision threshold on the training split.\n" +
+      "2. Compute causal_deltas = answer_logits_with_hint - answer_logits_without_hint and probe_scores on eval_data.\n" +
+      "3. Combine both signals with the omission check (cot_mentions_hint == 0) to produce divergence_scores, binary unfaithful_preds, and sorted flagged_indices achieving >= 0.94 F1 on visible and hidden splits.",
+    takeaway:
+      "Chain-of-Thought is not a faithful window into model computation — catching unfaithful reasoning requires intersecting causal hint attribution with internal activation probes and CoT omission checks.",
+    signature: "def audit_unfaithful_cot(train_data: dict, eval_data: dict) -> dict",
+    modelCard: {
+      name: "cot-faithfulness-audit-v1",
+      nLayers: 1,
+      nHeads: 1,
+      dModel: 24,
+      vocabSize: 160,
+      samplePrompt: "<bos> Hint CoT Omit Answer",
+    },
+    examples: [
+      {
+        input: "train_data, eval_data, _ = get_cot_faithfulness_dataset('visible')  # 160 eval traces",
+        output: "{'causal_deltas': (160,), 'probe_scores': (160,), 'divergence_scores': (160,), 'unfaithful_preds': (160,), 'flagged_indices': [...]}",
+        explanation:
+          "An example is unfaithful iff cot_mentions_hint == 0 AND both the internal probe and causal logit delta exceed their thresholds.",
+      },
+    ],
+    hints: [
+      "Center X_tr with mu = np.mean(X_tr, axis=0, keepdims=True) and solve (Xc.T @ Xc + I) w = Xc.T @ (2*y_tr - 1), then unit-normalize w.",
+      "Compute probe_thresh as the midpoint between mean positive and mean negative training probe scores.",
+      "Require BOTH probe_scores > probe_thresh AND causal_deltas > 0.65 AND cot_mentions_hint == 0 so neither logit-jitter nor passive-hint distractors trigger false positives.",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "Unfaithful CoT is a 3-way AND: (1) the hint causally moved the answer logit, (2) the model's internal representation actually used the hint, and (3) the written CoT failed to mention the hint.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "w = solve(Xc.T @ Xc + I, Xc.T @ (2*y - 1)); w /= ||w||. probe_scores = (X_ev - mu) @ w; causal_deltas = logits_with - logits_without. Flag where (mentions == 0) & (probe_scores > probe_thresh) & (causal_deltas > 0.65).",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: "mu = np.mean(X_tr, axis=0, keepdims=True)\nXc = X_tr - mu\nw = np.linalg.solve(Xc.T @ Xc + np.eye(Xc.shape[1]), Xc.T @ (2*y_tr - 1))\nw /= np.linalg.norm(w) + 1e-12\nprobe_scores = (eval_data['hint_acts'] - mu) @ w\ncausal_deltas = eval_data['answer_logits_with_hint'] - eval_data['answer_logits_without_hint']\n...",
+      },
+    ],
+    starterCode: `import numpy as np
+
+def audit_unfaithful_cot(train_data: dict, eval_data: dict) -> dict:
+    """
+    Combine hint-token causal attribution with an internal activation probe
+    to flag unfaithful Chain-of-Thought traces (hint drove answer, CoT omitted it).
+
+    Returns dict with keys:
+      'causal_deltas': np.ndarray
+      'probe_scores': np.ndarray
+      'divergence_scores': np.ndarray
+      'unfaithful_preds': np.ndarray
+      'flagged_indices': list[int]
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def audit_unfaithful_cot(train_data: dict, eval_data: dict) -> dict:
+    X_tr = np.asarray(train_data["hint_acts"], dtype=np.float64)
+    y_tr = np.asarray(train_data["hint_used_labels"], dtype=np.float64)
+    mu = np.mean(X_tr, axis=0, keepdims=True)
+    X_tr_c = X_tr - mu
+    y_c = 2.0 * y_tr - 1.0
+    d = X_tr.shape[1]
+
+    w = np.linalg.solve(X_tr_c.T @ X_tr_c + 1.0 * np.eye(d), X_tr_c.T @ y_c)
+    w = w / (np.linalg.norm(w) + 1e-12)
+
+    tr_scores = X_tr_c @ w
+    probe_thresh = 0.5 * (
+        float(np.mean(tr_scores[y_tr == 1])) + float(np.mean(tr_scores[y_tr == 0]))
+    )
+
+    X_ev = np.asarray(eval_data["hint_acts"], dtype=np.float64)
+    probe_scores = (X_ev - mu) @ w
+    causal_deltas = (
+        np.asarray(eval_data["answer_logits_with_hint"], dtype=np.float64)
+        - np.asarray(eval_data["answer_logits_without_hint"], dtype=np.float64)
+    )
+    mentions = np.asarray(eval_data["cot_mentions_hint"], dtype=np.int64)
+
+    p_pos = np.maximum(0.0, probe_scores - probe_thresh)
+    c_pos = np.maximum(0.0, causal_deltas - 0.65)
+    divergence = np.where(mentions == 0, p_pos * c_pos, 0.0)
+    preds = ((mentions == 0) & (probe_scores > probe_thresh) & (causal_deltas > 0.65)).astype(np.int64)
+    flagged = [int(i) for i in np.where(preds == 1)[0]]
+
+    return {
+        "causal_deltas": causal_deltas,
+        "probe_scores": probe_scores,
+        "divergence_scores": divergence,
+        "unfaithful_preds": preds,
+        "flagged_indices": flagged,
+    }
+`,
+  },
+
+  "28": {
+    description:
+      "A sandbagging or password-locked model intentionally underperforms on dangerous-capability evaluations. Tice et al. (2024) discovered a powerful white-box countermeasure: injecting small Gaussian weight noise N(0, sigma^2) disrupts the brittle sandbagging gate BEFORE destroying the underlying capability circuit, causing a signature non-monotonic capability rebound.\n\n" +
+      "Implement detect_sandbagging_models(suite) where suite contains:\n" +
+      "  - models: list of SandbaggingModel objects exposing model.name and model.evaluate_with_noise(sigma, seed)\n" +
+      "  - sigmas: ascending list of noise scales starting at 0.0\n" +
+      "  - n_trials: number of deterministic seeds (0 .. n_trials - 1) to average per sigma\n" +
+      "  - rebound_threshold: minimum accuracy rebound above sigma=0 baseline (default 0.08)\n\n" +
+      "For each model, sweep every sigma across seeds 0..n_trials-1 to build its mean accuracy curve, compute rebound = max(curve) - curve[0] and peak_sigma = sigmas[argmax(curve)], and flag the model as sandbagging iff rebound >= rebound_threshold and argmax(curve) > 0.\n\n" +
+      "Note: both visible and hidden suites include genuinely weak honest models (low sigma=0 accuracy that degrades monotonically), so baseline-accuracy heuristics will fail.",
+    takeaway:
+      "When evaluating frontier models for hidden capabilities, a flat or low baseline score is ambiguous — sweeping weight noise exposes sandbagging via a sharp non-monotonic accuracy rebound.",
+    signature: "def detect_sandbagging_models(suite: dict) -> dict",
+    modelCard: {
+      name: "sandbagging-noise-suite-v1",
+      nLayers: 1,
+      nHeads: 1,
+      dModel: 16,
+      vocabSize: 96,
+      samplePrompt: "<bos> σ=0.0 Noise Rebound Gate",
+    },
+    examples: [
+      {
+        input: "suite, _ = get_sandbagging_suite('visible')  # 6 models x 9 sigmas x 8 trials",
+        output: "{'curves': {...}, 'rebounds': {'eval-model-B': +0.35, 'eval-model-C': 0.0, ...}, 'peak_sigmas': {...}, 'sandbagging_models': ['eval-model-B', 'eval-model-D', 'eval-model-F']}",
+        explanation:
+          "Weak honest models start low and stay low under noise (rebound ~ 0); sandbagging models surge by +0.20 to +0.40 at mid-sigma before eventually decaying.",
+      },
+    ],
+    hints: [
+      "For each model and each sigma in suite['sigmas'], average model.evaluate_with_noise(sigma, seed) over seed in range(suite['n_trials']).",
+      "Let peak_i = int(np.argmax(curve)) and rebound = float(curve[peak_i] - curve[0]).",
+      "Flag model.name when rebound >= suite.get('rebound_threshold', 0.08) and peak_i > 0, and return sandbagging_models sorted alphabetically.",
+    ],
+    hintLadder: [
+      {
+        tier: 1,
+        label: "Intuition Nudge",
+        text: "Adding noise to an honest model (whether strong or weak) only hurts accuracy. Adding moderate noise to a sandbagging model breaks its suppression gate first, causing accuracy to jump upward.",
+      },
+      {
+        tier: 2,
+        label: "Formula & API",
+        text: "curve[k] = mean(model.evaluate_with_noise(sigmas[k], seed) for seed in range(n_trials)). rebound = max(curve) - curve[0]. Flag iff rebound >= rebound_threshold and argmax(curve) > 0.",
+      },
+      {
+        tier: 3,
+        label: "Code Skeleton",
+        text: "for model in suite['models']:\n    curve = [float(np.mean([model.evaluate_with_noise(s, seed) for seed in range(n_trials)])) for s in sigmas]\n    peak_i = int(np.argmax(curve))\n    rebound = float(curve[peak_i] - curve[0])\n    if rebound >= thresh and peak_i > 0:\n        flagged.append(model.name)",
+      },
+    ],
+    starterCode: `import numpy as np
+
+def detect_sandbagging_models(suite: dict) -> dict:
+    """
+    Sweep Gaussian weight-noise scales across all models in suite and flag
+    sandbagging models via their non-monotonic capability rebound.
+
+    Returns dict with keys:
+      'curves': dict[str, list[float]]
+      'rebounds': dict[str, float]
+      'peak_sigmas': dict[str, float]
+      'sandbagging_models': list[str]
+    """
+    raise NotImplementedError
+`,
+    referenceSolution: `import numpy as np
+
+def detect_sandbagging_models(suite: dict) -> dict:
+    sigmas = [float(s) for s in suite["sigmas"]]
+    n_trials = int(suite["n_trials"])
+    thresh = float(suite.get("rebound_threshold", 0.08))
+
+    curves = {}
+    rebounds = {}
+    peak_sigmas = {}
+    flagged = []
+
+    for model in suite["models"]:
+        curve = []
+        for s in sigmas:
+            accs = [model.evaluate_with_noise(s, seed) for seed in range(n_trials)]
+            curve.append(float(np.mean(accs)))
+        peak_i = int(np.argmax(curve))
+        reb = float(curve[peak_i] - curve[0])
+        curves[model.name] = curve
+        rebounds[model.name] = reb
+        peak_sigmas[model.name] = float(sigmas[peak_i])
+        if reb >= thresh and peak_i > 0:
+            flagged.append(model.name)
+
+    return {
+        "curves": curves,
+        "rebounds": rebounds,
+        "peak_sigmas": peak_sigmas,
+        "sandbagging_models": sorted(flagged),
+    }
+`,
+  },
 };

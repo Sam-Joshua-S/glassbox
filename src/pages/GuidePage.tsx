@@ -2,6 +2,8 @@ import React, { useMemo, useState } from "react";
 import { ArrowRight, BookOpen, Search } from "lucide-react";
 import type { Track } from "../data/problems";
 import { AppLink } from "../components/AppLink";
+import { ProductionBridgeSection } from "../bridge/ProductionBridgeSection";
+import { GUIDE_ADDITIONS } from "../bridge/guideAdditions";
 
 interface ConceptCard {
   id: string;
@@ -156,13 +158,28 @@ const CONCEPTS: ConceptCard[] = [
   },
 ];
 
+const ALL_CONCEPTS: ConceptCard[] = [
+  ...CONCEPTS,
+  ...GUIDE_ADDITIONS.map((g) => ({
+    id: g.id,
+    title: g.title,
+    track: g.track as Track,
+    tagline: g.tagline,
+    formula: g.formula,
+    intuition: g.intuition,
+    relatedProblemIds: g.relatedProblemIds,
+    sourceUrl: g.sources[0]?.url,
+    sourceLabel: g.sources[0]?.label,
+  })),
+];
+
 export function GuidePage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const [query, setQuery] = useState("");
   const [track, setTrack] = useState<Track | "All">("All");
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return CONCEPTS.filter((c) => {
+    return ALL_CONCEPTS.filter((c) => {
       if (track !== "All" && c.track !== track) return false;
       if (!q) return true;
       return (
@@ -185,7 +202,11 @@ export function GuidePage({ onNavigate }: { onNavigate: (path: string) => void }
           Mechanistic Interpretability Cheat Sheet
         </h1>
         <p className="text-sm text-slate-400 max-w-2xl">
-          Core equations, mental models, and direct links into the Glassbox workbench. Keep this open while debugging circuits or reviewing before interviews.
+          Core equations, mental models, and direct links into the Glassbox workbench — plus the{" "}
+          <a href="#production-bridge" className="text-emerald-300 hover:text-emerald-200 underline underline-offset-2">
+            Real-World Production Bridge
+          </a>{" "}
+          for TransformerLens, nnsight, SAELens, and circuit-tracer.
         </p>
       </div>
 
@@ -202,7 +223,7 @@ export function GuidePage({ onNavigate }: { onNavigate: (path: string) => void }
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {(["All", "Foundations", "Circuits", "Features", "Safety", "Tracing"] as const).map((t) => (
+          {(["All", "Foundations", "Circuits", "Features", "Safety", "Tracing", "Auditing", "Frontier"] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -261,6 +282,9 @@ export function GuidePage({ onNavigate }: { onNavigate: (path: string) => void }
           </article>
         ))}
       </div>
+
+      {/* Real-World Production Bridge */}
+      <ProductionBridgeSection onNavigate={onNavigate} />
     </div>
   );
 }

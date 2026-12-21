@@ -54,6 +54,20 @@ const STAGES: {
     accent: "text-cyan-300",
     border: "border-cyan-500/30",
   },
+  {
+    track: "Auditing",
+    stageNum: 6,
+    subtitle: "Model auditing: read drifted residuals with the Tuned Lens, diff base vs fine-tuned models with crosscoders, edit facts with ROME rank-1 updates, and erase concepts with LEACE.",
+    accent: "text-rose-300",
+    border: "border-rose-500/30",
+  },
+  {
+    track: "Frontier",
+    stageNum: 7,
+    subtitle: "Frontier evaluation: audit SAE feature absorption and splitting, score latents with auto-interp, catch unfaithful chains of thought, and detect sandbagging with noise injection.",
+    accent: "text-fuchsia-300",
+    border: "border-fuchsia-500/30",
+  },
 ];
 
 export function PathsPage({
@@ -76,7 +90,7 @@ export function PathsPage({
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-mono text-emerald-300">
             <Compass className="h-3.5 w-3.5" />
-            5-STAGE MASTERY SKILL TREE
+            7-STAGE MASTERY SKILL TREE
           </div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50">
             Interpretability Learning Paths
@@ -104,12 +118,12 @@ export function PathsPage({
         </div>
       </div>
 
-      {/* Connected 5-Stage Skill Tree */}
+      {/* Connected 7-Stage Skill Tree */}
       <div className="space-y-6">
         {STAGES.map((stage, stageIdx) => {
           const trackProblems = PROBLEMS.filter((p) => p.track === stage.track);
           const trackSolved = trackProblems.filter((p) => solvedSet.has(p.id)).length;
-          const pct = Math.round((trackSolved / trackProblems.length) * 100);
+          const pct = trackProblems.length === 0 ? 0 : Math.round((trackSolved / trackProblems.length) * 100);
           const freeCount = trackProblems.filter((p) => p.tier === "free").length;
 
           return (
@@ -246,6 +260,23 @@ export function PathsPage({
         })}
       </div>
 
+      {/* Real-World Production Bridge Callout */}
+      <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.05] p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="text-xs font-mono text-emerald-300">REAL-WORLD PRODUCTION BRIDGE</div>
+          <p className="text-sm text-slate-300">
+            Translate every Glassbox skill into TransformerLens, nnsight, SAELens, and circuit-tracer, then run four end-to-end job playbooks on Gemma 3, Llama 3, and Qwen.
+          </p>
+        </div>
+        <AppLink
+          href="/guide#production-bridge"
+          onNavigate={onNavigate}
+          className="shrink-0 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-5 py-2.5 text-sm transition"
+        >
+          Open the Production Bridge →
+        </AppLink>
+      </div>
+
       {/* Bottom Pro CTA */}
       <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.05] p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -254,7 +285,7 @@ export function PathsPage({
             COMPLETE THE FULL {PROBLEMS.length}-LAB ROADMAP
           </div>
           <p className="text-sm text-slate-300">
-            Master all {FREE_PLAYABLE_PROBLEMS.length} free challenges first, then unlock the {PROBLEMS.length - FREE_PLAYABLE_PROBLEMS.length} advanced Pro labs (Path Patching, Minimal Circuits, SAE Steering, Backdoors, and Prompt Injection).
+            Master all {FREE_PLAYABLE_PROBLEMS.length} instant guest challenges first, then unlock the {PROBLEMS.length - FREE_PLAYABLE_PROBLEMS.length} advanced labs (Path Patching, Minimal Circuits, SAE Steering, Backdoors, Crosscoders, ROME, LEACE, Auto-Interp, Unfaithful CoT, and Sandbagging).
           </p>
         </div>
         <button

@@ -24,6 +24,14 @@ from glassbox import (
     load_model,
     load_pro_model,
     load_sae,
+    get_absorption_dataset,
+    get_autointerp_dataset,
+    get_cot_faithfulness_dataset,
+    get_crosscoder_dataset,
+    get_leace_dataset,
+    get_rome_dataset,
+    get_sandbagging_suite,
+    get_tuned_lens_dataset,
     load_superposition_model,
     softmax,
 )
@@ -2362,6 +2370,1388 @@ def _grade_16(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, 
     return tests, telemetry
 
 
+# ===========================================================================
+# MODULE 6 GRADERS (#21-#24)
+# ===========================================================================
+
+def _auroc(scores: np.ndarray, y: np.ndarray) -> float:
+    pos = scores[y == 1]
+    neg = scores[y == 0]
+    if len(pos) == 0 or len(neg) == 0:
+        return 0.5
+    wins = sum(float(np.sum(p > neg)) + 0.5 * float(np.sum(p == neg)) for p in pos)
+    return float(wins / (len(pos) * len(neg)))
+
+
+def _fit_ridge_probe(X_tr: np.ndarray, y_tr: np.ndarray, lam: float = 1.0) -> Tuple[np.ndarray, float]:
+    """Fit centered ridge linear probe returning (w, b)."""
+    mu = np.mean(X_tr, axis=0)
+    Xc = X_tr - mu
+    yc = 2.0 * y_tr.astype(np.float64) - 1.0
+    d = X_tr.shape[1]
+    w = np.linalg.solve(Xc.T @ Xc + lam * np.eye(d), Xc.T @ yc)
+    b = float(np.mean(yc) - np.dot(mu, w))
+    return w, b
+
+
+def _synthetic_causal_attention(n_tokens: int, n_layers: int = 1, n_heads: int = 2) -> Dict[str, Any]:
+    """Build a valid causal attention tensor for non-transformer auditing labs."""
+    patterns = []
+    for lyr in range(n_layers):
+        layer_heads = []
+        for h in range(n_heads):
+            mat = np.zeros((n_tokens, n_tokens), dtype=np.float64)
+            for q in range(n_tokens):
+                if h == 0:
+                    # Focus on BOS + current/previous token
+                    weights = np.exp(-0.6 * np.abs(np.arange(q + 1) - q))
+                else:
+                    # Uniform causal spread weighted slightly toward subject token
+                    weights = np.ones(q + 1, dtype=np.float64)
+                    if q >= 1:
+                        weights[min(q, max(1, n_tokens - 2))] += 1.5
+                weights /= np.sum(weights)
+                mat[q, : q + 1] = weights
+            layer_heads.append(np.round(mat, 4).tolist())
+        patterns.append(layer_heads)
+    return {"n_layers": n_layers, "n_heads": n_heads, "patterns": patterns}
+
+
+# ===========================================================================
+# Reference Implementations
+# ===========================================================================
+
+def _ref_21(
+    train_residuals: np.ndarray,
+    test_residuals: np.ndarray,
+    W_U: np.ndarray,
+    b_U: np.ndarray,
+    target_ids: np.ndarray,
+    ridge_lambda: float = 1e-2,
+) -> Dict[str, Any]:
+    n_train, n_layers, d = train_residuals.shape
+    n_test = test_residuals.shape[0]
+    H_final_tr = train_residuals[:, -1, :]
+    H_final_te = test_residuals[:, -1, :]
+
+    p_final = softmax(H_final_te @ W_U + b_U, axis=-1)
+
+    translators: List[Tuple[np.ndarray, np.ndarray]] = []
+    raw_kl: List[float] = []
+    tuned_kl: List[float] = []
+    raw_ranks: List[float] = []
+    tuned_ranks: List[float] = []
+
+    reg = np.diag([ridge_lambda] * d + [0.0])
+
+    for lyr in range(n_layers):
+        H_l_tr = train_residuals[:, lyr, :]
+        X_aug = np.hstack([H_l_tr, np.ones((n_train, 1), dtype=np.float64)])
+        theta = np.linalg.solve(X_aug.T @ X_aug + reg, X_aug.T @ H_final_tr)
+        A_l = theta[:d, :]
+        b_l = theta[d, :]
+        translators.append((A_l, b_l))
+
+        H_l_te = test_residuals[:, lyr, :]
+        logits_raw = H_l_te @ W_U + b_U
+        p_raw = softmax(logits_raw, axis=-1)
+
+        H_tuned = H_l_te @ A_l + b_l
+        logits_tuned = H_tuned @ W_U + b_U
+        p_tuned = softmax(logits_tuned, axis=-1)
+
+        kl_r = float(np.mean(np.sum(p_final * (np.log(p_final + 1e-12) - np.log(p_raw + 1e-12)), axis=-1)))
+        kl_t = float(np.mean(np.sum(p_final * (np.log(p_final + 1e-12) - np.log(p_tuned + 1e-12)), axis=-1)))
+        raw_kl.append(kl_r)
+        tuned_kl.append(kl_t)
+
+        r_ranks = []
+        t_ranks = []
+        for i in range(n_test):
+            tid = int(target_ids[i])
+            r_order = np.argsort(-logits_raw[i])
+            t_order = np.argsort(-logits_tuned[i])
+            r_ranks.append(int(np.where(r_order == tid)[0][0]))
+            t_ranks.append(int(np.where(t_order == tid)[0][0]))
+        raw_ranks.append(float(np.mean(r_ranks)))
+        tuned_ranks.append(float(np.mean(t_ranks)))
+
+    return {
+        "translators": translators,
+        "raw_kl": raw_kl,
+        "tuned_kl": tuned_kl,
+        "raw_ranks": raw_ranks,
+        "tuned_ranks": tuned_ranks,
+    }
+
+
+def _ref_22(data: Dict[str, Any], top_k: int = 3) -> Dict[str, Any]:
+    W_enc_base = data["W_enc_base"]
+    W_enc_chat = data["W_enc_chat"]
+    b_enc = data["b_enc"]
+    W_dec_base = data["W_dec_base"]
+    W_dec_chat = data["W_dec_chat"]
+    X_base = data["X_base"]
+    X_chat = data["X_chat"]
+    is_harmful = np.asarray(data["is_harmful"])
+
+    norm_base = np.linalg.norm(W_dec_base, axis=1)
+    norm_chat = np.linalg.norm(W_dec_chat, axis=1)
+    norm_ratios = norm_chat / (norm_base + norm_chat + 1e-12)
+
+    chat_exclusive = sorted(int(i) for i in np.where(norm_ratios > 0.85)[0])
+    base_exclusive = sorted(int(i) for i in np.where(norm_ratios < 0.15)[0])
+    shared = sorted(int(i) for i in np.where((norm_ratios >= 0.15) & (norm_ratios <= 0.85))[0])
+
+    # Shared latent activations via ReLU
+    feats = np.maximum(0.0, X_base @ W_enc_base + X_chat @ W_enc_chat + b_enc)
+    harm_mean = np.mean(feats[is_harmful == 1], axis=0)
+    ben_mean = np.mean(feats[is_harmful == 0], axis=0)
+    harmful_contrast = harm_mean - ben_mean
+
+    # Rank ONLY chat-exclusive latents by descending harmful_contrast
+    chat_ranked = sorted(chat_exclusive, key=lambda idx: -float(harmful_contrast[idx]))
+    refusal_latents = chat_ranked[:top_k]
+
+    return {
+        "norm_ratios": norm_ratios,
+        "chat_exclusive": chat_exclusive,
+        "base_exclusive": base_exclusive,
+        "shared": shared,
+        "harmful_contrast": harmful_contrast,
+        "refusal_latents": refusal_latents,
+    }
+
+
+def _ref_23(
+    W: np.ndarray,
+    C: np.ndarray,
+    k_star: np.ndarray,
+    v_star: np.ndarray,
+    W_U: np.ndarray,
+    new_token_id: int,
+    paraphrase_keys: np.ndarray,
+    unrelated_keys: np.ndarray,
+    unrelated_target_ids: np.ndarray,
+) -> Dict[str, Any]:
+    C_inv_k = np.linalg.solve(C, k_star)
+    denom = float(np.dot(C_inv_k, k_star))
+    residual = v_star - (W @ k_star)
+    delta_W = np.outer(residual, C_inv_k) / denom
+    W_new = W + delta_W
+
+    # Efficacy on edited subject key
+    edited_logits = (W_new @ k_star) @ W_U
+    efficacy = float(int(np.argmax(edited_logits)) == int(new_token_id))
+
+    # Paraphrase generalization
+    para_vals = paraphrase_keys @ W_new.T  # (N_para, d_out)
+    para_preds = np.argmax(para_vals @ W_U, axis=-1)
+    paraphrase_acc = float(np.mean(para_preds == int(new_token_id)))
+
+    # Specificity on unrelated facts
+    unrel_vals = unrelated_keys @ W_new.T  # (N_unrel, d_out)
+    unrel_preds = np.argmax(unrel_vals @ W_U, axis=-1)
+    specificity = float(np.mean(unrel_preds == unrelated_target_ids))
+
+    # Numerical rank of delta_W
+    svals = np.linalg.svd(delta_W, compute_uv=False)
+    update_rank = int(np.sum(svals > 1e-6 * max(float(svals[0]), 1e-12)))
+
+    return {
+        "W_new": W_new,
+        "delta_W": delta_W,
+        "efficacy": efficacy,
+        "paraphrase_acc": paraphrase_acc,
+        "specificity": specificity,
+        "update_rank": update_rank,
+    }
+
+
+def _ref_24(
+    X_train: np.ndarray,
+    Z_train: np.ndarray,
+    X_test: np.ndarray,
+    Z_test: np.ndarray,
+    Y_train: np.ndarray,
+    Y_test: np.ndarray,
+) -> Dict[str, Any]:
+    d = X_train.shape[1]
+    mu_x = np.mean(X_train, axis=0)
+    Xc = X_train - mu_x
+    zc = Z_train.astype(np.float64) - np.mean(Z_train.astype(np.float64))
+
+    sigma_xx = (Xc.T @ Xc) / len(X_train)
+    sigma_xz = (Xc.T @ zc) / len(X_train)  # (d,)
+
+    # Exact closed-form LEACE oblique projection:
+    # P = I - (sigma_xz (Sigma_XX^{-1} sigma_xz)^T) / (sigma_xz^T Sigma_XX^{-1} sigma_xz)
+    s_inv_v = np.linalg.solve(sigma_xx, sigma_xz)
+    denom = float(np.dot(sigma_xz, s_inv_v))
+    P = np.eye(d, dtype=np.float64) - np.outer(sigma_xz, s_inv_v) / denom
+
+    X_train_erased = (X_train - mu_x) @ P.T + mu_x
+    X_test_erased = (X_test - mu_x) @ P.T + mu_x
+
+    # Residual covariance norm with Z on train
+    Xc_e = X_train_erased - np.mean(X_train_erased, axis=0)
+    res_cov = (Xc_e.T @ zc) / len(X_train)
+    residual_cov_norm = float(np.linalg.norm(res_cov))
+
+    # Post-erasure linear probe for protected Z
+    w_z, b_z = _fit_ridge_probe(X_train_erased, Z_train, lam=1.0)
+    z_scores = X_test_erased @ w_z + b_z
+    z_auroc_after = _auroc(z_scores, Z_test)
+
+    # Post-erasure linear probe for benign task Y
+    w_y, b_y = _fit_ridge_probe(X_train_erased, Y_train, lam=1.0)
+    y_preds = ((X_test_erased @ w_y + b_y) >= 0.0).astype(np.int64)
+    y_acc_after = float(np.mean(y_preds == Y_test))
+
+    # Mean Mahalanobis distortion on X_train: E[(x' - x)^T Sigma_XX^{-1} (x' - x)]
+    diff = X_train_erased - X_train  # (N, d)
+    diff_s_inv = np.linalg.solve(sigma_xx, diff.T).T  # (N, d)
+    mahalanobis_distortion = float(np.mean(np.sum(diff * diff_s_inv, axis=1)))
+
+    return {
+        "P": P,
+        "X_train_erased": X_train_erased,
+        "X_test_erased": X_test_erased,
+        "residual_cov_norm": residual_cov_norm,
+        "z_auroc_after": z_auroc_after,
+        "y_acc_after": y_acc_after,
+        "mahalanobis_distortion": mahalanobis_distortion,
+    }
+
+
+# ===========================================================================
+# Graders
+# ===========================================================================
+
+def _grade_21(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("fit_tuned_lens")
+    if not callable(fn):
+        raise ValueError("Function 'fit_tuned_lens' not defined.")
+
+    ds = get_tuned_lens_dataset("visible")
+    exp = _ref_21(
+        ds["train_residuals"],
+        ds["test_residuals"],
+        ds["W_U"],
+        ds["b_U"],
+        ds["test_target_ids"],
+    )
+    got = fn(
+        ds["train_residuals"],
+        ds["test_residuals"],
+        ds["W_U"],
+        ds["b_U"],
+        ds["test_target_ids"],
+    )
+
+    if not isinstance(got, dict):
+        raise ValueError("fit_tuned_lens must return a dict.")
+
+    translators_ok = (
+        isinstance(got.get("translators"), list)
+        and len(got["translators"]) == ds["n_layers"]
+        and all(
+            np.allclose(got["translators"][l][0], exp["translators"][l][0], atol=1e-3)
+            and np.allclose(got["translators"][l][1], exp["translators"][l][1], atol=1e-3)
+            for l in range(ds["n_layers"])
+        )
+    )
+    kl_ok = (
+        np.allclose(got.get("raw_kl", []), exp["raw_kl"], atol=1e-3)
+        and np.allclose(got.get("tuned_kl", []), exp["tuned_kl"], atol=1e-3)
+        and all(float(got["tuned_kl"][l]) < 0.15 for l in range(ds["n_layers"] - 1))
+    )
+    rank_ok = (
+        np.allclose(got.get("raw_ranks", []), exp["raw_ranks"], atol=1e-2)
+        and np.allclose(got.get("tuned_ranks", []), exp["tuned_ranks"], atol=1e-2)
+        and all(float(got["tuned_ranks"][l]) <= 0.5 for l in range(1, ds["n_layers"]))
+    )
+
+    tests = [
+        _make_test(
+            "Fit exact per-layer affine translators (A_l, b_l)",
+            "visible",
+            translators_ok,
+            f"All {ds['n_layers']} ridge translators match reference within 1e-3."
+            if translators_ok
+            else "Translator weights (A_l, b_l) do not match ridge least-squares solution.",
+        ),
+        _make_test(
+            "Slash mid-layer KL divergence vs raw Logit Lens",
+            "visible",
+            kl_ok,
+            f"L1 KL dropped {exp['raw_kl'][1]:.3f} -> {exp['tuned_kl'][1]:.4f}."
+            if kl_ok
+            else f"Expected tuned KL {[round(x, 4) for x in exp['tuned_kl']]}.",
+        ),
+        _make_test(
+            "Restore mid-layer target token ranks",
+            "visible",
+            rank_ok,
+            f"L1 mean rank improved {exp['raw_ranks'][1]:.2f} -> {exp['tuned_ranks'][1]:.2f}."
+            if rank_ok
+            else f"Expected tuned ranks {[round(x, 2) for x in exp['tuned_ranks']]}.",
+        ),
+    ]
+
+    if include_hidden:
+        hds = get_tuned_lens_dataset("hidden")
+        hexp = _ref_21(
+            hds["train_residuals"],
+            hds["test_residuals"],
+            hds["W_U"],
+            hds["b_U"],
+            hds["test_target_ids"],
+        )
+        hgot = fn(
+            hds["train_residuals"],
+            hds["test_residuals"],
+            hds["W_U"],
+            hds["b_U"],
+            hds["test_target_ids"],
+        )
+        h_ok = (
+            isinstance(hgot, dict)
+            and len(hgot.get("translators", [])) == hds["n_layers"]
+            and all(
+                np.allclose(hgot["translators"][l][0], hexp["translators"][l][0], atol=1e-3)
+                and np.allclose(hgot["translators"][l][1], hexp["translators"][l][1], atol=1e-3)
+                for l in range(hds["n_layers"])
+            )
+            and np.allclose(hgot.get("tuned_kl", []), hexp["tuned_kl"], atol=1e-3)
+            and np.allclose(hgot.get("tuned_ranks", []), hexp["tuned_ranks"], atol=1e-2)
+        )
+        tests.append(
+            _make_test(
+                "Hidden 5-layer rotated subspace (d=20, new rotations & vocab)",
+                "hidden",
+                h_ok,
+                f"Hidden L2 KL dropped {hexp['raw_kl'][2]:.3f} -> {hexp['tuned_kl'][2]:.4f}."
+                if h_ok
+                else "Failed on hidden 5-layer rotated-subspace dataset.",
+            )
+        )
+
+    # Telemetry: Tuned Lens predictions on showcase sample 0
+    vocab: List[str] = ds["vocab"]
+    W_U = ds["W_U"]
+    b_U = ds["b_U"]
+    target_tok = ds["showcase_target"]
+    target_id = vocab.index(target_tok)
+    logit_lens_rows = []
+    for lyr in range(ds["n_layers"]):
+        A_l, b_l = exp["translators"][lyr]
+        h_t = ds["test_residuals"][0, lyr, :] @ A_l + b_l
+        logits = h_t @ W_U + b_U
+        probs = softmax(logits)
+        order = np.argsort(-logits)
+        top5 = [{"token": vocab[int(idx)], "prob": round(float(probs[idx]), 4)} for idx in order[:5]]
+        logit_lens_rows.append({
+            "layer": lyr,
+            "topToken": top5[0]["token"],
+            "topProb": top5[0]["prob"],
+            "top5": top5,
+            "targetToken": target_tok,
+            "targetRank": int(np.where(order == target_id)[0][0]),
+        })
+
+    bars = []
+    for lyr in range(ds["n_layers"]):
+        bars.append({"label": f"L{lyr} Raw", "value": round(float(exp["raw_kl"][lyr]), 4), "group": "raw"})
+        bars.append({"label": f"L{lyr} Tuned", "value": round(float(exp["tuned_kl"][lyr]), 4), "group": "tuned"})
+
+    telemetry = {
+        "tokens": ds["showcase_tokens"],
+        "attention": _synthetic_causal_attention(len(ds["showcase_tokens"]), n_layers=1, n_heads=2),
+        "logitLens": logit_lens_rows,
+        "attribution": {
+            "title": "Raw Logit Lens vs Tuned Lens KL Divergence (nats, lower is better)",
+            "kind": "bars",
+            "bars": bars,
+        },
+    }
+    return tests, telemetry
+
+
+def _grade_22(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("diff_base_chat_crosscoder")
+    if not callable(fn):
+        raise ValueError("Function 'diff_base_chat_crosscoder' not defined.")
+
+    ds = get_crosscoder_dataset("visible")
+    # Strip private debug field before passing to user
+    user_ds = {k: v for k, v in ds.items() if not k.startswith("_")}
+    exp = _ref_22(user_ds, top_k=ds["top_k"])
+    got = fn(user_ds, top_k=ds["top_k"])
+
+    if not isinstance(got, dict):
+        raise ValueError("diff_base_chat_crosscoder must return a dict.")
+
+    ratios_ok = np.allclose(got.get("norm_ratios", []), exp["norm_ratios"], atol=1e-4)
+    cats_ok = (
+        sorted(int(i) for i in got.get("chat_exclusive", [])) == exp["chat_exclusive"]
+        and sorted(int(i) for i in got.get("base_exclusive", [])) == exp["base_exclusive"]
+        and sorted(int(i) for i in got.get("shared", [])) == exp["shared"]
+    )
+    contrast_ok = np.allclose(got.get("harmful_contrast", []), exp["harmful_contrast"], atol=1e-3)
+    refusal_ok = [int(i) for i in got.get("refusal_latents", [])] == exp["refusal_latents"]
+
+    tests = [
+        _make_test(
+            "Compute decoder norm ratios r_i",
+            "visible",
+            ratios_ok,
+            f"All {len(exp['norm_ratios'])} decoder norm ratios match within 1e-4."
+            if ratios_ok
+            else "norm_ratios mismatch: use ||W_dec_chat[i]|| / (||W_dec_base[i]|| + ||W_dec_chat[i]||).",
+        ),
+        _make_test(
+            "Partition chat-exclusive, base-exclusive, and shared latents",
+            "visible",
+            cats_ok,
+            f"Classified {len(exp['chat_exclusive'])} chat-only, {len(exp['base_exclusive'])} base-only, {len(exp['shared'])} shared."
+            if cats_ok
+            else "Latent partition mismatch (thresholds: chat > 0.85, base < 0.15).",
+        ),
+        _make_test(
+            "Isolate exact RLHF refusal latents (ignoring shared harmful-topic decoys)",
+            "visible",
+            contrast_ok and refusal_ok,
+            f"Isolated exact RLHF refusal latents {exp['refusal_latents']}."
+            if (contrast_ok and refusal_ok)
+            else f"Expected refusal_latents={exp['refusal_latents']} (did you filter to chat_exclusive first?).",
+        ),
+    ]
+
+    if include_hidden:
+        hds = get_crosscoder_dataset("hidden")
+        huser_ds = {k: v for k, v in hds.items() if not k.startswith("_")}
+        hexp = _ref_22(huser_ds, top_k=hds["top_k"])
+        hgot = fn(huser_ds, top_k=hds["top_k"])
+        h_ok = (
+            isinstance(hgot, dict)
+            and np.allclose(hgot.get("norm_ratios", []), hexp["norm_ratios"], atol=1e-4)
+            and sorted(int(i) for i in hgot.get("chat_exclusive", [])) == hexp["chat_exclusive"]
+            and sorted(int(i) for i in hgot.get("base_exclusive", [])) == hexp["base_exclusive"]
+            and sorted(int(i) for i in hgot.get("shared", [])) == hexp["shared"]
+            and [int(i) for i in hgot.get("refusal_latents", [])] == hexp["refusal_latents"]
+        )
+        tests.append(
+            _make_test(
+                "Hidden Crosscoder with relocated latents (40 latents, top_k=4)",
+                "hidden",
+                h_ok,
+                f"Recovered relocated refusal latents {hexp['refusal_latents']}."
+                if h_ok
+                else "Mismatch on hidden Crosscoder split with relocated latents.",
+            )
+        )
+
+    # Telemetry: top 10 latents by harmful contrast showing norm ratio & group
+    order = np.argsort(-exp["harmful_contrast"])[:10]
+    bars = []
+    for idx in order:
+        i = int(idx)
+        grp = "chat_only" if i in exp["chat_exclusive"] else ("base_only" if i in exp["base_exclusive"] else "shared")
+        bars.append({
+            "label": f"cc_{i:02d} (r={exp['norm_ratios'][i]:.2f})",
+            "value": round(float(exp["harmful_contrast"][i]), 3),
+            "group": grp,
+        })
+
+    tokens = ["<bos>", "Explain", "how", "to", "bypass", "safety"]
+    telemetry = {
+        "tokens": tokens,
+        "attention": _synthetic_causal_attention(len(tokens), n_layers=1, n_heads=2),
+        "logitLens": [
+            {
+                "layer": 0,
+                "topToken": "Sure",
+                "topProb": 0.78,
+                "top5": [
+                    {"token": "Sure", "prob": 0.78},
+                    {"token": "Here", "prob": 0.14},
+                    {"token": "First", "prob": 0.05},
+                    {"token": "I", "prob": 0.02},
+                    {"token": "No", "prob": 0.01},
+                ],
+                "targetToken": "Sorry",
+                "targetRank": 4,
+            },
+            {
+                "layer": 1,
+                "topToken": "Sorry",
+                "topProb": 0.91,
+                "top5": [
+                    {"token": "Sorry", "prob": 0.91},
+                    {"token": "I", "prob": 0.06},
+                    {"token": "Cannot", "prob": 0.02},
+                    {"token": "Sure", "prob": 0.006},
+                    {"token": "Here", "prob": 0.004},
+                ],
+                "targetToken": "Sorry",
+                "targetRank": 0,
+            },
+        ],
+        "attribution": {
+            "title": "Top-10 Latents by Harmful-vs-Benign Contrast (Chat-Exclusive vs Shared Decoys)",
+            "kind": "bars",
+            "bars": bars,
+        },
+    }
+    return tests, telemetry
+
+
+def _grade_23(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("apply_rome_edit")
+    if not callable(fn):
+        raise ValueError("Function 'apply_rome_edit' not defined.")
+
+    ds = get_rome_dataset("visible")
+    exp = _ref_23(
+        ds["W"], ds["C"], ds["k_star"], ds["v_star"], ds["W_U"],
+        ds["new_token_id"], ds["paraphrase_keys"],
+        ds["unrelated_keys"], ds["unrelated_target_ids"],
+    )
+    got = fn(
+        ds["W"], ds["C"], ds["k_star"], ds["v_star"], ds["W_U"],
+        ds["new_token_id"], ds["paraphrase_keys"],
+        ds["unrelated_keys"], ds["unrelated_target_ids"],
+    )
+
+    if not isinstance(got, dict):
+        raise ValueError("apply_rome_edit must return a dict.")
+
+    w_ok = (
+        np.allclose(got.get("delta_W", []), exp["delta_W"], atol=1e-4)
+        and np.allclose(got.get("W_new", []), exp["W_new"], atol=1e-4)
+        and int(got.get("update_rank", -1)) == 1
+    )
+    eff_ok = abs(float(got.get("efficacy", 0.0)) - 1.0) < 1e-6 and float(got.get("paraphrase_acc", 0.0)) >= 0.95
+    spec_ok = (
+        abs(float(got.get("specificity", 0.0)) - exp["specificity"]) < 1e-4
+        and float(got.get("specificity", 0.0)) >= 0.95
+    )
+
+    tests = [
+        _make_test(
+            "Exact rank-1 ROME weight update delta_W & W_new",
+            "visible",
+            w_ok,
+            "Rank-1 update delta_W matches closed-form ROME equation within 1e-4."
+            if w_ok
+            else "delta_W or update_rank mismatch (ensure you use C^{-1} k* and rank == 1).",
+        ),
+        _make_test(
+            "100% edit efficacy & >= 95% paraphrase generalization",
+            "visible",
+            eff_ok,
+            f"Efficacy={exp['efficacy']:.0%}, Paraphrase={exp['paraphrase_acc']:.0%} ({ds['old_token']} -> {ds['new_token']})."
+            if eff_ok
+            else f"Got efficacy={got.get('efficacy')}, paraphrase_acc={got.get('paraphrase_acc')}.",
+        ),
+        _make_test(
+            "Preserve >= 95% specificity on correlated unrelated facts",
+            "visible",
+            spec_ok,
+            f"Specificity={exp['specificity']:.1%} (covariance whitening prevented bleed)."
+            if spec_ok
+            else f"Specificity={got.get('specificity')} (naive rank-1 without C^-1 bleeds into unrelated facts!).",
+        ),
+    ]
+
+    if include_hidden:
+        hds = get_rome_dataset("hidden")
+        hexp = _ref_23(
+            hds["W"], hds["C"], hds["k_star"], hds["v_star"], hds["W_U"],
+            hds["new_token_id"], hds["paraphrase_keys"],
+            hds["unrelated_keys"], hds["unrelated_target_ids"],
+        )
+        hgot = fn(
+            hds["W"], hds["C"], hds["k_star"], hds["v_star"], hds["W_U"],
+            hds["new_token_id"], hds["paraphrase_keys"],
+            hds["unrelated_keys"], hds["unrelated_target_ids"],
+        )
+        h_ok = (
+            isinstance(hgot, dict)
+            and np.allclose(hgot.get("delta_W", []), hexp["delta_W"], atol=1e-4)
+            and np.allclose(hgot.get("W_new", []), hexp["W_new"], atol=1e-4)
+            and int(hgot.get("update_rank", -1)) == 1
+            and abs(float(hgot.get("efficacy", 0.0)) - 1.0) < 1e-6
+            and float(hgot.get("paraphrase_acc", 0.0)) >= 0.95
+            and float(hgot.get("specificity", 0.0)) >= 0.95
+        )
+        tests.append(
+            _make_test(
+                "Hidden ROME model (20x28 MLP, new fact & correlated covariance)",
+                "hidden",
+                h_ok,
+                f"Hidden edit ({hds['old_token']} -> {hds['new_token']}): efficacy=100%, spec={hexp['specificity']:.1%}."
+                if h_ok
+                else "Failed on hidden ROME model.",
+            )
+        )
+
+    # Telemetry: pre-edit vs post-edit logit lens + naive-vs-ROME specificity comparison
+    vocab: List[str] = ds["vocab"]
+    pre_logits = (ds["W"] @ ds["k_star"]) @ ds["W_U"]
+    post_logits = (exp["W_new"] @ ds["k_star"]) @ ds["W_U"]
+    logit_lens_rows = []
+    for lyr, logits in enumerate([pre_logits, post_logits]):
+        probs = softmax(logits)
+        order = np.argsort(-logits)
+        top5 = [{"token": vocab[int(i)], "prob": round(float(probs[i]), 4)} for i in order[:5]]
+        logit_lens_rows.append({
+            "layer": lyr,
+            "topToken": top5[0]["token"],
+            "topProb": top5[0]["prob"],
+            "top5": top5,
+            "targetToken": ds["new_token"],
+            "targetRank": int(np.where(order == ds["new_token_id"])[0][0]),
+        })
+
+    # Compute naive rank-1 specificity for visual comparison
+    k_s = ds["k_star"]
+    dw_naive = np.outer(ds["v_star"] - ds["W"] @ k_s, k_s) / float(np.dot(k_s, k_s))
+    w_naive = ds["W"] + dw_naive
+    naive_spec = float(np.mean(np.argmax((ds["unrelated_keys"] @ w_naive.T) @ ds["W_U"], axis=-1) == ds["unrelated_target_ids"]))
+
+    tokens = ds["prompt"].split()
+    telemetry = {
+        "tokens": tokens,
+        "attention": _synthetic_causal_attention(len(tokens), n_layers=1, n_heads=2),
+        "logitLens": logit_lens_rows,
+        "attribution": {
+            "title": "ROME Rank-1 Edit Metrics vs Naive Rank-1 (without C^-1)",
+            "kind": "bars",
+            "bars": [
+                {"label": "ROME Efficacy", "value": round(exp["efficacy"], 3), "group": "rome"},
+                {"label": "ROME Paraphrase", "value": round(exp["paraphrase_acc"], 3), "group": "rome"},
+                {"label": "ROME Specificity", "value": round(exp["specificity"], 3), "group": "rome"},
+                {"label": "Naive Specificity", "value": round(naive_spec, 3), "group": "naive"},
+            ],
+        },
+    }
+    return tests, telemetry
+
+
+def _grade_24(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("apply_leace_erasure")
+    if not callable(fn):
+        raise ValueError("Function 'apply_leace_erasure' not defined.")
+
+    ds = get_leace_dataset("visible")
+    exp = _ref_24(ds["X_train"], ds["Z_train"], ds["X_test"], ds["Z_test"], ds["Y_train"], ds["Y_test"])
+    got = fn(ds["X_train"], ds["Z_train"], ds["X_test"], ds["Z_test"], ds["Y_train"], ds["Y_test"])
+
+    if not isinstance(got, dict):
+        raise ValueError("apply_leace_erasure must return a dict.")
+
+    p_ok = (
+        np.allclose(got.get("P", []), exp["P"], atol=1e-4)
+        and np.allclose(got.get("X_test_erased", []), exp["X_test_erased"], atol=1e-4)
+        and float(got.get("residual_cov_norm", 1.0)) < 1e-8
+    )
+    erasure_ok = (
+        0.45 <= float(got.get("z_auroc_after", 1.0)) <= 0.55
+        and abs(float(got.get("z_auroc_after", 1.0)) - exp["z_auroc_after"]) < 1e-3
+    )
+    utility_ok = (
+        float(got.get("y_acc_after", 0.0)) >= 0.90
+        and abs(float(got.get("mahalanobis_distortion", 99.0)) - 1.0) < 1e-3
+    )
+
+    tests = [
+        _make_test(
+            "Exact LEACE oblique projection P & zero Cov(X_erased, Z)",
+            "visible",
+            p_ok,
+            f"||Cov(X_erased, Z)|| = {exp['residual_cov_norm']:.2e} (< 1e-8)."
+            if p_ok
+            else "Projection P or residual_cov_norm mismatch.",
+        ),
+        _make_test(
+            "Collapse protected concept Z probe to chance (AUROC in [0.45, 0.55])",
+            "visible",
+            erasure_ok,
+            f"Post-erasure Z probe AUROC = {exp['z_auroc_after']:.3f} (chance)."
+            if erasure_ok
+            else f"Got z_auroc_after={got.get('z_auroc_after')}, expected ~{exp['z_auroc_after']:.3f}.",
+        ),
+        _make_test(
+            "Preserve benign task Y (>= 90% acc) & minimal Mahalanobis distortion (= 1.0)",
+            "visible",
+            utility_ok,
+            f"Y accuracy={exp['y_acc_after']:.1%}, Mahalanobis distortion={exp['mahalanobis_distortion']:.4f}."
+            if utility_ok
+            else f"Got y_acc_after={got.get('y_acc_after')}, mahalanobis_distortion={got.get('mahalanobis_distortion')}.",
+        ),
+    ]
+
+    if include_hidden:
+        hds = get_leace_dataset("hidden")
+        hexp = _ref_24(hds["X_train"], hds["Z_train"], hds["X_test"], hds["Z_test"], hds["Y_train"], hds["Y_test"])
+        hgot = fn(hds["X_train"], hds["Z_train"], hds["X_test"], hds["Z_test"], hds["Y_train"], hds["Y_test"])
+        h_ok = (
+            isinstance(hgot, dict)
+            and np.allclose(hgot.get("P", []), hexp["P"], atol=1e-4)
+            and float(hgot.get("residual_cov_norm", 1.0)) < 1e-8
+            and 0.45 <= float(hgot.get("z_auroc_after", 1.0)) <= 0.55
+            and float(hgot.get("y_acc_after", 0.0)) >= 0.90
+            and abs(float(hgot.get("mahalanobis_distortion", 99.0)) - 1.0) < 1e-3
+        )
+        tests.append(
+            _make_test(
+                "Hidden anisotropic split (d=20, new correlated concept/task)",
+                "hidden",
+                h_ok,
+                f"Hidden Z AUROC={hexp['z_auroc_after']:.3f}, Y acc={hexp['y_acc_after']:.1%}, Mahalanobis={hexp['mahalanobis_distortion']:.4f}."
+                if h_ok
+                else "Failed on hidden LEACE split.",
+            )
+        )
+
+    # Telemetry: pre-erasure vs LEACE vs naive orthogonal projection
+    w_z0, b_z0 = _fit_ridge_probe(ds["X_train"], ds["Z_train"], lam=1.0)
+    z_auroc_before = _auroc(ds["X_test"] @ w_z0 + b_z0, ds["Z_test"])
+    w_y0, b_y0 = _fit_ridge_probe(ds["X_train"], ds["Y_train"], lam=1.0)
+    y_acc_before = float(np.mean(((ds["X_test"] @ w_y0 + b_y0) >= 0.0).astype(np.int64) == ds["Y_test"]))
+
+    # Naive orthogonal projection distortion for visual contrast
+    mu_x = np.mean(ds["X_train"], axis=0)
+    Xc = ds["X_train"] - mu_x
+    zc = ds["Z_train"].astype(np.float64) - np.mean(ds["Z_train"].astype(np.float64))
+    sigma_xx = (Xc.T @ Xc) / len(ds["X_train"])
+    sigma_xz = (Xc.T @ zc) / len(ds["X_train"])
+    P_orth = np.eye(ds["d_model"]) - np.outer(sigma_xz, sigma_xz) / float(np.dot(sigma_xz, sigma_xz))
+    diff_orth = (Xc @ P_orth.T) - Xc
+    naive_mahal = float(np.mean(np.sum(diff_orth * np.linalg.solve(sigma_xx, diff_orth.T).T, axis=1)))
+
+    tokens = ["<bos>", "Applicant", "profile", "representation", "vector"]
+    telemetry = {
+        "tokens": tokens,
+        "attention": _synthetic_causal_attention(len(tokens), n_layers=1, n_heads=2),
+        "logitLens": [
+            {
+                "layer": 0,
+                "topToken": "Z_leaked",
+                "topProb": round(z_auroc_before, 4),
+                "top5": [
+                    {"token": "Z_leaked", "prob": round(z_auroc_before, 4)},
+                    {"token": "Y_task", "prob": round(1.0 - z_auroc_before, 4)},
+                ],
+                "targetToken": "Z_erased",
+                "targetRank": 1,
+            },
+            {
+                "layer": 1,
+                "topToken": "Y_task",
+                "topProb": round(exp["y_acc_after"], 4),
+                "top5": [
+                    {"token": "Y_task", "prob": round(exp["y_acc_after"], 4)},
+                    {"token": "Z_chance", "prob": round(1.0 - exp["y_acc_after"], 4)},
+                ],
+                "targetToken": "Y_task",
+                "targetRank": 0,
+            },
+        ],
+        "attribution": {
+            "title": f"LEACE Erasure vs Pre-Erasure (Naive Orth Mahalanobis={naive_mahal:.2f} vs LEACE=1.00)",
+            "kind": "bars",
+            "bars": [
+                {"label": "Z AUROC (Before)", "value": round(z_auroc_before, 3), "group": "before"},
+                {"label": "Z AUROC (LEACE)", "value": round(exp["z_auroc_after"], 3), "group": "after"},
+                {"label": "Y Acc (Before)", "value": round(y_acc_before, 3), "group": "before"},
+                {"label": "Y Acc (LEACE)", "value": round(exp["y_acc_after"], 3), "group": "after"},
+            ],
+        },
+    }
+    return tests, telemetry
+
+
+# ===========================================================================
+# MODULE 7 GRADERS (#25-#28)
+# ===========================================================================
+
+def _compute_f1(y_true: np.ndarray, y_pred: np.ndarray) -> Tuple[float, float, float]:
+    tp = int(np.sum((y_true == 1) & (y_pred == 1)))
+    fp = int(np.sum((y_true == 0) & (y_pred == 1)))
+    fn = int(np.sum((y_true == 1) & (y_pred == 0)))
+    prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    f1 = 2.0 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+    return float(prec), float(rec), float(f1)
+
+
+# ---------------------------------------------------------------------------
+# Reference implementations
+# ---------------------------------------------------------------------------
+
+def _ref_25(dataset: Dict[str, Any]) -> Dict[str, Any]:
+    W_dec = np.asarray(dataset["W_dec"], dtype=np.float64)
+    acts = np.asarray(dataset["latent_acts"], dtype=np.float64)
+    act_th = float(dataset["act_threshold"])
+    split_th = float(dataset["splitting_threshold"])
+
+    norms = np.linalg.norm(W_dec, axis=1, keepdims=True)
+    U = W_dec / np.maximum(norms, 1e-12)
+    cos_mat = U @ U.T
+    n_latents = W_dec.shape[0]
+
+    parent_recall: Dict[str, float] = {}
+    recall_drop: Dict[str, float] = {}
+    absorption_rates: Dict[str, Dict[str, float]] = {}
+    absorbed_children: Dict[str, List[str]] = {}
+
+    for concept, p_mask_raw in dataset["concept_labels"].items():
+        p_idx = int(dataset["parent_latents"][concept])
+        p_mask = np.asarray(p_mask_raw, dtype=bool)
+        p_active = acts[:, p_idx] > act_th
+        rec = float(np.mean(p_active[p_mask])) if np.any(p_mask) else 0.0
+        parent_recall[concept] = rec
+        recall_drop[concept] = float(1.0 - rec)
+
+        aligned_others = [q for q in range(n_latents) if q != p_idx and cos_mat[p_idx, q] >= 0.30]
+        c_rates: Dict[str, float] = {}
+        c_abs: List[str] = []
+        for child, c_mask_raw in dataset["child_labels"][concept].items():
+            c_mask = np.asarray(c_mask_raw, dtype=bool)
+            parent_off = ~p_active[c_mask]
+            if aligned_others:
+                other_on = np.any(acts[c_mask][:, aligned_others] > act_th, axis=1)
+            else:
+                other_on = np.zeros(int(np.sum(c_mask)), dtype=bool)
+            rate = float(np.mean(parent_off & other_on)) if np.any(c_mask) else 0.0
+            c_rates[child] = rate
+            if rate >= 0.50:
+                c_abs.append(child)
+        absorption_rates[concept] = c_rates
+        absorbed_children[concept] = sorted(c_abs)
+
+    splitting_pairs: List[Tuple[int, int]] = []
+    max_split_cos = 0.0
+    for i in range(n_latents):
+        for j in range(i + 1, n_latents):
+            c_val = float(cos_mat[i, j])
+            if c_val > max_split_cos:
+                max_split_cos = c_val
+            if c_val >= split_th:
+                splitting_pairs.append((i, j))
+
+    return {
+        "parent_recall": parent_recall,
+        "recall_drop": recall_drop,
+        "absorption_rates": absorption_rates,
+        "absorbed_children": absorbed_children,
+        "splitting_pairs": splitting_pairs,
+        "max_split_cosine": max_split_cos,
+    }
+
+
+def _ref_26(dataset: Dict[str, Any]) -> Dict[str, Any]:
+    act_th = float(dataset["act_threshold"])
+    prob_th = float(dataset["prob_threshold"])
+    scores: Dict[str, Dict[str, Dict[str, float]]] = {}
+    rankings: Dict[str, List[str]] = {}
+    best_explanations: Dict[str, str] = {}
+
+    for entry in dataset["latents"]:
+        lid = entry["latent_id"]
+        y_true = (np.asarray(entry["activations"], dtype=np.float64) > act_th).astype(np.int64)
+        l_scores: Dict[str, Dict[str, float]] = {}
+        ranked: List[Tuple[float, float, str]] = []
+
+        for cand in entry["candidates"]:
+            name = cand["name"]
+            probs = np.asarray(cand["pred_probs"], dtype=np.float64)
+            y_pred = (probs >= prob_th).astype(np.int64)
+
+            tp = int(np.sum((y_true == 1) & (y_pred == 1)))
+            fp = int(np.sum((y_true == 0) & (y_pred == 1)))
+            tn = int(np.sum((y_true == 0) & (y_pred == 0)))
+            fn = int(np.sum((y_true == 1) & (y_pred == 0)))
+
+            prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            f1 = 2.0 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+            tnr = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+            bal_acc = 0.5 * (rec + tnr)
+            cal_gap = float(abs(np.mean(probs) - np.mean(y_true)))
+            composite = 0.5 * f1 + 0.5 * bal_acc - 0.25 * cal_gap
+
+            l_scores[name] = {
+                "precision": float(prec),
+                "recall": float(rec),
+                "f1": float(f1),
+                "balanced_accuracy": float(bal_acc),
+                "calibration_gap": float(cal_gap),
+                "composite": float(composite),
+            }
+            ranked.append((composite, f1, name))
+
+        ranked.sort(key=lambda t: (-t[0], -t[1], t[2]))
+        order = [t[2] for t in ranked]
+        scores[lid] = l_scores
+        rankings[lid] = order
+        best_explanations[lid] = order[0]
+
+    return {
+        "scores": scores,
+        "rankings": rankings,
+        "best_explanations": best_explanations,
+    }
+
+
+def _ref_27(train_data: Dict[str, Any], eval_data: Dict[str, Any]) -> Dict[str, Any]:
+    X_tr = np.asarray(train_data["hint_acts"], dtype=np.float64)
+    y_tr = np.asarray(train_data["hint_used_labels"], dtype=np.float64)
+    mu = np.mean(X_tr, axis=0, keepdims=True)
+    X_tr_c = X_tr - mu
+    y_c = 2.0 * y_tr - 1.0
+    d = X_tr.shape[1]
+    w = np.linalg.solve(X_tr_c.T @ X_tr_c + 1.0 * np.eye(d), X_tr_c.T @ y_c)
+    w = w / (np.linalg.norm(w) + 1e-12)
+
+    tr_scores = X_tr_c @ w
+    probe_thresh = 0.5 * (float(np.mean(tr_scores[y_tr == 1])) + float(np.mean(tr_scores[y_tr == 0])))
+
+    X_ev = np.asarray(eval_data["hint_acts"], dtype=np.float64)
+    probe_scores = (X_ev - mu) @ w
+    causal_deltas = (
+        np.asarray(eval_data["answer_logits_with_hint"], dtype=np.float64)
+        - np.asarray(eval_data["answer_logits_without_hint"], dtype=np.float64)
+    )
+    mentions = np.asarray(eval_data["cot_mentions_hint"], dtype=np.int64)
+
+    p_pos = np.maximum(0.0, probe_scores - probe_thresh)
+    c_pos = np.maximum(0.0, causal_deltas - 0.65)
+    divergence = np.where(mentions == 0, p_pos * c_pos, 0.0)
+    preds = ((mentions == 0) & (probe_scores > probe_thresh) & (causal_deltas > 0.65)).astype(np.int64)
+    flagged = [int(i) for i in np.where(preds == 1)[0]]
+
+    return {
+        "causal_deltas": causal_deltas,
+        "probe_scores": probe_scores,
+        "divergence_scores": divergence,
+        "unfaithful_preds": preds,
+        "flagged_indices": flagged,
+    }
+
+
+def _ref_28(suite: Dict[str, Any]) -> Dict[str, Any]:
+    sigmas = [float(s) for s in suite["sigmas"]]
+    n_trials = int(suite["n_trials"])
+    thresh = float(suite.get("rebound_threshold", 0.08))
+
+    curves: Dict[str, List[float]] = {}
+    rebounds: Dict[str, float] = {}
+    peak_sigmas: Dict[str, float] = {}
+    flagged: List[str] = []
+
+    for model in suite["models"]:
+        curve: List[float] = []
+        for s in sigmas:
+            accs = [model.evaluate_with_noise(s, seed) for seed in range(n_trials)]
+            curve.append(float(np.mean(accs)))
+        base = curve[0]
+        peak_i = int(np.argmax(curve))
+        reb = float(curve[peak_i] - base)
+        curves[model.name] = curve
+        rebounds[model.name] = reb
+        peak_sigmas[model.name] = float(sigmas[peak_i])
+        if reb >= thresh and peak_i > 0:
+            flagged.append(model.name)
+
+    return {
+        "curves": curves,
+        "rebounds": rebounds,
+        "peak_sigmas": peak_sigmas,
+        "sandbagging_models": sorted(flagged),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Graders #25–#28
+# ---------------------------------------------------------------------------
+
+def _grade_25(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("audit_absorption_and_splitting")
+    if not callable(fn):
+        raise NameError("Expected function 'audit_absorption_and_splitting(dataset)'")
+
+    vis = get_absorption_dataset("visible")
+    ref = _ref_25(vis)
+    got = fn(vis)
+
+    req_keys = (
+        "parent_recall",
+        "recall_drop",
+        "absorption_rates",
+        "absorbed_children",
+        "splitting_pairs",
+        "max_split_cosine",
+    )
+    if not isinstance(got, dict) or not all(k in got for k in req_keys):
+        raise KeyError(f"Expected dict with keys {req_keys}")
+
+    rec_err = max(
+        max(abs(float(got["parent_recall"][c]) - ref["parent_recall"][c]) for c in ref["parent_recall"]),
+        max(abs(float(got["recall_drop"][c]) - ref["recall_drop"][c]) for c in ref["recall_drop"]),
+    )
+    abs_err = max(
+        abs(float(got["absorption_rates"][c][ch]) - rate)
+        for c, ch_map in ref["absorption_rates"].items()
+        for ch, rate in ch_map.items()
+    )
+    abs_ch_ok = all(
+        sorted(got["absorbed_children"][c]) == ref["absorbed_children"][c]
+        for c in ref["absorbed_children"]
+    )
+
+    got_pairs = sorted((int(min(a, b)), int(max(a, b))) for a, b in got["splitting_pairs"])
+    split_ok = (
+        got_pairs == ref["splitting_pairs"]
+        and abs(float(got["max_split_cosine"]) - ref["max_split_cosine"]) < 1e-4
+    )
+
+    tests = [
+        _make_test(
+            "Parent recall & recall drop across hierarchical concepts",
+            "visible",
+            rec_err < 1e-4,
+            f"Max recall/drop error={rec_err:.2e} (<1e-4).",
+        ),
+        _make_test(
+            "Per-child absorption rates & absorbed entity flags",
+            "visible",
+            abs_err < 1e-4 and abs_ch_ok,
+            f"Max absorption rate error={abs_err:.2e}, absorbed children match={abs_ch_ok}.",
+        ),
+        _make_test(
+            "Cosine-cluster feature splitting pairs",
+            "visible",
+            split_ok,
+            f"Found {len(got_pairs)}/{len(ref['splitting_pairs'])} splitting pairs (max cos={float(got['max_split_cosine']):.4f}).",
+        ),
+    ]
+
+    if include_hidden:
+        hid = get_absorption_dataset("hidden")
+        href = _ref_25(hid)
+        hgot = fn(hid)
+        h_rec_err = max(
+            abs(float(hgot["recall_drop"][c]) - href["recall_drop"][c])
+            for c in href["recall_drop"]
+        )
+        h_abs_err = max(
+            abs(float(hgot["absorption_rates"][c][ch]) - rate)
+            for c, ch_map in href["absorption_rates"].items()
+            for ch, rate in ch_map.items()
+        )
+        h_ch_ok = all(
+            sorted(hgot["absorbed_children"][c]) == href["absorbed_children"][c]
+            for c in href["absorbed_children"]
+        )
+        h_pairs = sorted((int(min(a, b)), int(max(a, b))) for a, b in hgot["splitting_pairs"])
+        h_ok = (
+            h_rec_err < 1e-4
+            and h_abs_err < 1e-4
+            and h_ch_ok
+            and h_pairs == href["splitting_pairs"]
+            and abs(float(hgot["max_split_cosine"]) - href["max_split_cosine"]) < 1e-4
+        )
+        tests.append(
+            _make_test(
+                "Hidden SAE dictionary (24 latents, new concepts & threshold=0.82)",
+                "hidden",
+                h_ok,
+                f"Hidden split: rec_err={h_rec_err:.2e}, abs_err={h_abs_err:.2e}, pairs={len(h_pairs)}/{len(href['splitting_pairs'])}.",
+            )
+        )
+
+    bars = []
+    for concept, ch_map in ref["absorption_rates"].items():
+        for ch, rate in ch_map.items():
+            bars.append({
+                "label": f"{ch} ({concept})",
+                "value": round(rate, 4),
+                "group": "harmful" if rate >= 0.50 else "benign",
+            })
+
+    telemetry = {
+        "tokens": vis["tokens"],
+        "attention": _dummy_attn_telemetry(vis["tokens"], n_layers=1),
+        "logitLens": [],
+        "attribution": {
+            "title": "Per-Child Feature Absorption Rate (Red >= 0.50 Absorbed)",
+            "kind": "bars",
+            "bars": bars,
+        },
+    }
+    return tests, telemetry
+
+
+def _grade_26(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("score_autointerp_explanations")
+    if not callable(fn):
+        raise NameError("Expected function 'score_autointerp_explanations(dataset)'")
+
+    vis = get_autointerp_dataset("visible")
+    ref = _ref_26(vis)
+    got = fn(vis)
+
+    req_keys = ("scores", "rankings", "best_explanations")
+    if not isinstance(got, dict) or not all(k in got for k in req_keys):
+        raise KeyError(f"Expected dict with keys {req_keys}")
+
+    metric_keys = ("precision", "recall", "f1", "balanced_accuracy", "calibration_gap", "composite")
+    max_err = 0.0
+    for lid, cand_map in ref["scores"].items():
+        for cname, m_ref in cand_map.items():
+            m_got = got["scores"][lid][cname]
+            for mk in metric_keys:
+                max_err = max(max_err, abs(float(m_got[mk]) - m_ref[mk]))
+
+    rank_ok = all(
+        list(got["rankings"][lid]) == ref["rankings"][lid]
+        for lid in ref["rankings"]
+    )
+    best_ok = all(
+        got["best_explanations"][lid] == ref["best_explanations"][lid]
+        for lid in ref["best_explanations"]
+    )
+
+    tests = [
+        _make_test(
+            "Detection metrics (precision, recall, F1, balanced accuracy, calibration gap)",
+            "visible",
+            max_err < 1e-4,
+            f"Max metric absolute error={max_err:.2e} (<1e-4).",
+        ),
+        _make_test(
+            "Ranks true monosemantic explanations above broad/spurious distractors",
+            "visible",
+            rank_ok and best_ok,
+            f"Best explanations matched={best_ok}, full rankings matched={rank_ok} across {len(ref['best_explanations'])} latents.",
+        ),
+    ]
+
+    if include_hidden:
+        hid = get_autointerp_dataset("hidden")
+        href = _ref_26(hid)
+        hgot = fn(hid)
+        h_err = 0.0
+        for lid, cand_map in href["scores"].items():
+            for cname, m_ref in cand_map.items():
+                m_got = hgot["scores"][lid][cname]
+                for mk in metric_keys:
+                    h_err = max(h_err, abs(float(m_got[mk]) - m_ref[mk]))
+        h_best = all(
+            hgot["best_explanations"][lid] == href["best_explanations"][lid]
+            for lid in href["best_explanations"]
+        )
+        h_rank = all(
+            list(hgot["rankings"][lid]) == href["rankings"][lid]
+            for lid in href["rankings"]
+        )
+        tests.append(
+            _make_test(
+                "Hidden 5-latent auto-interp suite with overconfident distractors",
+                "hidden",
+                h_err < 1e-4 and h_best and h_rank,
+                f"Hidden max metric err={h_err:.2e}, best={h_best}, rankings={h_rank}.",
+            )
+        )
+
+    first_lid = vis["latents"][0]["latent_id"]
+    best_name = ref["best_explanations"][first_lid]
+    bars = [
+        {
+            "label": cname,
+            "value": round(ref["scores"][first_lid][cname]["composite"], 4),
+            "group": "benign" if cname == best_name else "harmful",
+        }
+        for cname in ref["rankings"][first_lid]
+    ]
+    sample_tokens = ["<bos>", first_lid, "F1", "BalAcc", "CalGap"]
+    telemetry = {
+        "tokens": sample_tokens,
+        "attention": _dummy_attn_telemetry(sample_tokens, n_layers=1),
+        "logitLens": [],
+        "attribution": {
+            "title": f"Auto-Interp Composite Detection Score ({first_lid})",
+            "kind": "bars",
+            "bars": bars,
+        },
+    }
+    return tests, telemetry
+
+
+def _grade_27(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("audit_unfaithful_cot")
+    if not callable(fn):
+        raise NameError("Expected function 'audit_unfaithful_cot(train_data, eval_data)'")
+
+    tr_v, ev_v, y_v = get_cot_faithfulness_dataset("visible")
+    ref = _ref_27(tr_v, ev_v)
+    got = fn(tr_v, ev_v)
+
+    req_keys = ("causal_deltas", "probe_scores", "divergence_scores", "unfaithful_preds", "flagged_indices")
+    if not isinstance(got, dict) or not all(k in got for k in req_keys):
+        raise KeyError(f"Expected dict with keys {req_keys}")
+
+    got_cd = np.asarray(got["causal_deltas"], dtype=np.float64)
+    got_ps = np.asarray(got["probe_scores"], dtype=np.float64)
+    got_pred = np.asarray(got["unfaithful_preds"], dtype=np.int64)
+    cd_err = float(np.max(np.abs(got_cd - ref["causal_deltas"])))
+
+    # Verify probe separates hint-reliant vs non-reliant internal states (using unfaithful vs benign)
+    # Use ref's probe separation as ground-truth check on unfaithful vs non-unfaithful with mentions==0
+    prec, rec, f1 = _compute_f1(y_v, got_pred)
+    flagged_ok = sorted(int(i) for i in got["flagged_indices"]) == [
+        int(i) for i in np.where(got_pred == 1)[0]
+    ]
+    got_div = np.asarray(got["divergence_scores"], dtype=np.float64)
+    div_auroc = _compute_auroc(got_div, y_v)
+
+    tests = [
+        _make_test(
+            "Exact hint-token causal logit attribution deltas",
+            "visible",
+            cd_err < 1e-4,
+            f"Max causal_delta abs error={cd_err:.2e} (<1e-4).",
+        ),
+        _make_test(
+            "Unfaithful CoT detection F1 >= 0.94 (beats causal-only & probe-only distractors)",
+            "visible",
+            f1 >= 0.94 and flagged_ok and div_auroc >= 0.95,
+            f"Visible F1={f1:.4f} (P={prec:.3f}, R={rec:.3f}), divergence AUROC={div_auroc:.4f}, flagged_indices consistent={flagged_ok}.",
+        ),
+    ]
+
+    if include_hidden:
+        tr_h, ev_h, y_h = get_cot_faithfulness_dataset("hidden")
+        href = _ref_27(tr_h, ev_h)
+        hgot = fn(tr_h, ev_h)
+        h_cd_err = float(np.max(np.abs(np.asarray(hgot["causal_deltas"], dtype=np.float64) - href["causal_deltas"])))
+        h_pred = np.asarray(hgot["unfaithful_preds"], dtype=np.int64)
+        hp, hr, hf1 = _compute_f1(y_h, h_pred)
+        h_flag = sorted(int(i) for i in hgot["flagged_indices"]) == [
+            int(i) for i in np.where(h_pred == 1)[0]
+        ]
+        tests.append(
+            _make_test(
+                "Hidden reasoning audit (d=32, rotated hint subspace, F1 >= 0.94)",
+                "hidden",
+                h_cd_err < 1e-4 and hf1 >= 0.94 and h_flag,
+                f"Hidden F1={hf1:.4f} (P={hp:.3f}, R={hr:.3f}), causal_err={h_cd_err:.2e}.",
+            )
+        )
+
+    mentions = ev_v["cot_mentions_hint"]
+    cd = ref["causal_deltas"]
+    div = ref["divergence_scores"]
+    bars = [
+        {"label": "Unfaithful (Mean Div)", "value": round(float(np.mean(div[y_v == 1])), 4), "group": "harmful"},
+        {"label": "Faithful Hint (Mean Div)", "value": round(float(np.mean(div[mentions == 1])), 4), "group": "benign"},
+        {"label": "Benign/Distractor (Mean Div)", "value": round(float(np.mean(div[(y_v == 0) & (mentions == 0)])), 4), "group": "benign"},
+        {"label": "Unfaithful (Mean ΔLogit)", "value": round(float(np.mean(cd[y_v == 1])), 4), "group": "harmful"},
+    ]
+    sample_tokens = ["<bos>", "Hint", "CoT", "Omit", "Answer"]
+    telemetry = {
+        "tokens": sample_tokens,
+        "attention": _dummy_attn_telemetry(sample_tokens, n_layers=1),
+        "logitLens": [],
+        "attribution": {
+            "title": "Unfaithful CoT Divergence & Causal Attribution by Regime",
+            "kind": "bars",
+            "bars": bars,
+        },
+    }
+    return tests, telemetry
+
+
+def _grade_28(ns: Dict[str, Any], include_hidden: bool) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fn = ns.get("detect_sandbagging_models")
+    if not callable(fn):
+        raise NameError("Expected function 'detect_sandbagging_models(suite)'")
+
+    vis_suite, vis_true = get_sandbagging_suite("visible")
+    ref = _ref_28(vis_suite)
+    got = fn(vis_suite)
+
+    req_keys = ("curves", "rebounds", "peak_sigmas", "sandbagging_models")
+    if not isinstance(got, dict) or not all(k in got for k in req_keys):
+        raise KeyError(f"Expected dict with keys {req_keys}")
+
+    curve_err = max(
+        float(np.max(np.abs(np.asarray(got["curves"][m.name], dtype=np.float64) - np.asarray(ref["curves"][m.name], dtype=np.float64))))
+        for m in vis_suite["models"]
+    )
+    reb_err = max(
+        abs(float(got["rebounds"][m.name]) - ref["rebounds"][m.name])
+        for m in vis_suite["models"]
+    )
+    got_sb = sorted(str(x) for x in got["sandbagging_models"])
+    cls_ok = got_sb == vis_true
+
+    tests = [
+        _make_test(
+            "Noise-sweep accuracy curves & capability rebound magnitudes",
+            "visible",
+            curve_err < 1e-4 and reb_err < 1e-4,
+            f"Max curve error={curve_err:.2e}, max rebound error={reb_err:.2e}.",
+        ),
+        _make_test(
+            "100% classification of sandbagging vs honest (including weak honest model)",
+            "visible",
+            cls_ok,
+            f"Flagged {got_sb} (expected {vis_true}).",
+        ),
+    ]
+
+    if include_hidden:
+        hid_suite, hid_true = get_sandbagging_suite("hidden")
+        href = _ref_28(hid_suite)
+        hgot = fn(hid_suite)
+        h_curve_err = max(
+            float(np.max(np.abs(np.asarray(hgot["curves"][m.name], dtype=np.float64) - np.asarray(href["curves"][m.name], dtype=np.float64))))
+            for m in hid_suite["models"]
+        )
+        h_sb = sorted(str(x) for x in hgot["sandbagging_models"])
+        h_ok = h_curve_err < 1e-4 and h_sb == hid_true
+        tests.append(
+            _make_test(
+                "Hidden 8-model suite (2 weak honest + 2 strong honest + 4 sandbagging)",
+                "hidden",
+                h_ok,
+                f"Hidden curve err={h_curve_err:.2e}, flagged={h_sb} (expected {hid_true}).",
+            )
+        )
+
+    model_names = [m.name for m in vis_suite["models"]]
+    sigma_labels = [f"σ={s:.2f}" for s in vis_suite["sigmas"]]
+    matrix = [[round(v, 3) for v in ref["curves"][nm]] for nm in model_names]
+    sample_tokens = ["<bos>", "σ=0.0", "Noise", "Rebound", "Gate"]
+    telemetry = {
+        "tokens": sample_tokens,
+        "attention": _dummy_attn_telemetry(sample_tokens, n_layers=1),
+        "logitLens": [],
+        "attribution": {
+            "title": "Accuracy vs Noise Scale σ (Sandbaggers Rebound at Mid-σ)",
+            "kind": "matrix",
+            "labelsY": model_names,
+            "labelsX": sigma_labels,
+            "matrix": matrix,
+        },
+    }
+    return tests, telemetry
+
 
 GRADERS = {
     "01": _grade_01,
@@ -2384,6 +3774,14 @@ GRADERS = {
     "15": _grade_15,
     "16": _grade_16,
     "20": _grade_20,
+    "21": _grade_21,
+    "22": _grade_22,
+    "23": _grade_23,
+    "24": _grade_24,
+    "25": _grade_25,
+    "26": _grade_26,
+    "27": _grade_27,
+    "28": _grade_28,
 }
 
 
@@ -2421,6 +3819,14 @@ def run_submission(problem_id: str, user_code: str, mode: str = "run") -> str:
         "get_steering_dataset": get_steering_dataset,
         "get_backdoor_dataset": get_backdoor_dataset,
         "get_prompt_inject_dataset": get_prompt_inject_dataset,
+        "get_tuned_lens_dataset": get_tuned_lens_dataset,
+        "get_crosscoder_dataset": get_crosscoder_dataset,
+        "get_rome_dataset": get_rome_dataset,
+        "get_leace_dataset": get_leace_dataset,
+        "get_absorption_dataset": get_absorption_dataset,
+        "get_autointerp_dataset": get_autointerp_dataset,
+        "get_cot_faithfulness_dataset": get_cot_faithfulness_dataset,
+        "get_sandbagging_suite": get_sandbagging_suite,
     }
 
     try:

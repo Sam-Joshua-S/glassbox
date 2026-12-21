@@ -96,7 +96,7 @@ export function WorkbenchPage({
         </div>
         <h1 className="text-2xl font-bold text-slate-50">Challenge #{problemId} not found</h1>
         <p className="text-sm text-slate-400">
-          That problem ID isn&apos;t in the Glassbox catalog. Pick any of our 20 interactive mechanistic interpretability labs below.
+          That problem ID isn&apos;t in the Glassbox catalog. Pick any of our 28 interactive mechanistic interpretability labs below.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
           <AppLink
@@ -118,7 +118,7 @@ export function WorkbenchPage({
     );
   }
 
-  // Smart Unlock Gate: 7 advanced labs unlock 100% free with a Glassbox account
+  // Smart Unlock Gate: 13 advanced labs unlock 100% free with a Glassbox account
   if (requested.tier === "pro" && !isSignedIn) {
     return (
       <div className="py-12 max-w-2xl mx-auto">
@@ -136,7 +136,7 @@ export function WorkbenchPage({
             Grader: <span className="text-slate-200">{requested.graderSummary}</span>
           </div>
           <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] px-4 py-3 text-xs text-slate-300">
-            <strong className="text-emerald-300">Unlock free with a Glassbox account:</strong> Sign in with email (magic link or password) to unlock all 7 advanced labs (#08, #09, #11–#13, #15, #16) immediately and sync your XP &amp; streaks across devices.
+            <strong className="text-emerald-300">Unlock free with a Glassbox account:</strong> Sign in with email (magic link or password) to unlock all 13 advanced labs (#08, #09, #11–#13, #15, #16, #22–#24, #26–#28) immediately and sync your XP &amp; streaks across devices.
           </div>
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button

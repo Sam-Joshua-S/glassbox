@@ -1,4 +1,4 @@
-export type Track = "Foundations" | "Circuits" | "Features" | "Safety" | "Tracing";
+export type Track = "Foundations" | "Circuits" | "Features" | "Safety" | "Tracing" | "Auditing" | "Frontier";
 export type Difficulty = "Easy" | "Medium" | "Hard";
 
 export interface ModelCard {
@@ -227,6 +227,90 @@ export const PROBLEMS: ProblemIndexEntry[] = [
     xpReward: 200,
     concept: "Multi-layer probe ensemble, 1%-FPR calibration & CLT feature links",
     graderSummary: "Hits >= 0.95 AUROC, >= 85% TPR @ 1% FPR, and surfaces top-3 deceptive CLT features",
+  },
+  {
+    id: "21",
+    title: "Tuned Lens & Residual Drift",
+    track: "Auditing",
+    difficulty: "Medium",
+    tier: "free",
+    xpReward: 150,
+    concept: "Per-layer affine translators correcting rotated mid-layer residual bases",
+    graderSummary: "Fits exact ridge translators (A_l, b_l), slashes mid-layer KL < 0.15, and restores target rank",
+  },
+  {
+    id: "22",
+    title: "Crosscoder Base-vs-Chat Model Diffing",
+    track: "Auditing",
+    difficulty: "Medium",
+    tier: "pro",
+    xpReward: 150,
+    concept: "Shared-latent decoder norm ratios & RLHF refusal latent isolation",
+    graderSummary: "Computes exact decoder norm ratios, partitions latents, and isolates RLHF refusal latents",
+  },
+  {
+    id: "23",
+    title: "ROME Rank-1 MLP Fact Editing",
+    track: "Auditing",
+    difficulty: "Hard",
+    tier: "pro",
+    xpReward: 200,
+    concept: "Covariance-whitened rank-1 associative memory editing",
+    graderSummary: "Computes exact rank-1 ROME update hitting 100% efficacy, >= 95% paraphrase, and >= 95% specificity",
+  },
+  {
+    id: "24",
+    title: "LEACE Linear Concept Erasure",
+    track: "Auditing",
+    difficulty: "Hard",
+    tier: "pro",
+    xpReward: 200,
+    concept: "Closed-form oblique projection for zero-covariance concept erasure",
+    graderSummary: "Collapses protected concept probe to AUROC [0.45, 0.55] while preserving >= 90% task accuracy & minimal Mahalanobis distortion",
+  },
+  {
+    id: "25",
+    title: "Feature Absorption & Splitting Audit",
+    track: "Frontier",
+    difficulty: "Medium",
+    tier: "free",
+    xpReward: 150,
+    concept: "Hierarchical SAE feature absorption, recall drop & cosine splitting",
+    graderSummary:
+      "Computes exact parent recall, per-child absorption rates & splitting pairs on visible & hidden dictionaries",
+  },
+  {
+    id: "26",
+    title: "Automated Interpretability Scoring",
+    track: "Frontier",
+    difficulty: "Medium",
+    tier: "pro",
+    xpReward: 150,
+    concept: "Delphi-style balanced detection scoring & calibration gap",
+    graderSummary:
+      "Matches precision, recall, F1, balanced accuracy & calibration gap within 1e-4 and ranks true explanations #1",
+  },
+  {
+    id: "27",
+    title: "Unfaithful Chain-of-Thought Audit",
+    track: "Frontier",
+    difficulty: "Hard",
+    tier: "pro",
+    xpReward: 200,
+    concept: "Hint-token causal attribution + internal activation-vs-CoT divergence",
+    graderSummary:
+      "Flags unfaithful reasoning traces with >= 0.94 F1 on visible & hidden splits despite causal/probe distractors",
+  },
+  {
+    id: "28",
+    title: "Sandbagging Detection via Noise Injection",
+    track: "Frontier",
+    difficulty: "Hard",
+    tier: "pro",
+    xpReward: 200,
+    concept: "Gaussian weight-noise sweeps & non-monotonic capability rebound",
+    graderSummary:
+      "Achieves 100% sandbagging vs honest classification (including weak honest models) on visible & hidden suites",
   },
 ];
 

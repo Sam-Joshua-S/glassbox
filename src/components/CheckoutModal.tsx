@@ -79,7 +79,7 @@ export function CheckoutModal({
         <div className="p-5 space-y-4 text-sm">
           {contextProblemTitle && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              <span className="font-semibold">{contextProblemTitle}</span> is part of the Pro curriculum (Circuits, SAEs, and Safety &amp; Agent Security).
+              <span className="font-semibold">{contextProblemTitle}</span> is part of the advanced curriculum (Circuits, SAEs, Safety, Model Auditing, and Frontier Evals).
             </div>
           )}
 
@@ -112,7 +112,7 @@ export function CheckoutModal({
                     : "Join Early Access Waitlist"}
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  All 13 Free starter problems run live in your browser right now with zero signup. Drop your email to lock in {plan.priceLabel} launch access and get notified as soon as Pro checkout opens.
+                  All 15 Free instant guest problems run live in your browser right now with zero signup. Drop your email to lock in {plan.priceLabel} launch access and get notified as soon as Pro checkout opens.
                 </p>
               </div>
 
@@ -174,7 +174,7 @@ export function CheckoutModal({
 
           <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80 text-xs text-slate-500">
             <ShieldCheck className="h-4 w-4 text-emerald-500/70 shrink-0" />
-            <span>No spam. Unsubscribe anytime. All 13 free labs stay free forever.</span>
+            <span>No spam. Unsubscribe anytime. All 15 instant guest labs stay free forever.</span>
           </div>
         </div>
       </div>

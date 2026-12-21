@@ -71,7 +71,7 @@ type RouteState =
 const BASE_URL = "https://glassbox-psi.vercel.app";
 
 function parseRoute(pathname: string): RouteState {
-  const clean = pathname.replace(/\/+$/, "") || "/";
+  const clean = pathname.split("#")[0].split("?")[0].replace(/\/+$/, "") || "/";
   if (clean === "/") return { view: "landing" };
   if (clean === "/problems") return { view: "problems" };
   if (clean === "/paths") return { view: "paths" };
@@ -92,9 +92,9 @@ function getRouteMeta(route: RouteState): {
 } {
   if (route.view === "problems") {
     return {
-      title: "20 Mechanistic Interpretability Challenges — Glassbox",
+      title: "28 Mechanistic Interpretability Challenges — Glassbox",
       description:
-        "Filter 20 playable AI interpretability challenges across Foundations, Circuits, Features, Safety, and Circuit Tracing. 13 instant guest labs + 7 unlocked free with a Glassbox account.",
+        "Filter 28 playable AI interpretability challenges across Foundations, Circuits, Features, Safety, Circuit Tracing, Model Auditing, and Frontier Evals. 15 instant guest labs + 13 unlocked free with a Glassbox account.",
       canonicalPath: "/problems",
     };
   }
@@ -102,7 +102,7 @@ function getRouteMeta(route: RouteState): {
     return {
       title: "Learning Paths & Skill Tree — Glassbox",
       description:
-        "Follow the 5-stage Mechanistic Interpretability Skill Tree from Residual Stream Foundations to Causal Circuits, SAEs, Safety Steering, and Cross-Layer Transcoder Attribution Graphs.",
+        "Follow the 7-stage Mechanistic Interpretability Skill Tree from Residual Stream Foundations to Causal Circuits, SAEs, Safety Steering, Attribution Graphs, Model Auditing, and Frontier Evals.",
       canonicalPath: "/paths",
     };
   }
@@ -110,7 +110,7 @@ function getRouteMeta(route: RouteState): {
     return {
       title: "Mechanistic Interpretability Field Guide — Glassbox",
       description:
-        "Searchable reference cards with equations and intuition for Residual Stream, Logit Lens, QK/OV Circuits, Induction Heads, Activation Patching, DLA, SAEs, and Refusal Directions.",
+        "Searchable reference cards with equations, failure modes, and the Real-World Production Bridge for TransformerLens, nnsight, SAELens, and circuit-tracer.",
       canonicalPath: "/guide",
     };
   }
@@ -126,7 +126,7 @@ function getRouteMeta(route: RouteState): {
     return {
       title: "Pricing & Founding Pass — Glassbox",
       description:
-        "Play all 20 interactive interpretability labs free (13 instant as guest + 7 with a free account), or join the early-access waitlist for Pro ($15/mo or $99/yr) and the $49 Founding Pass.",
+        "Play all 28 interactive interpretability labs free (15 instant as guest across all 7 tracks + 13 with a free account), or join the early-access waitlist for Pro ($15/mo or $99/yr) and the $49 Founding Pass.",
       canonicalPath: "/pricing",
     };
   }
@@ -141,7 +141,7 @@ function getRouteMeta(route: RouteState): {
     }
     return {
       title: "Problem Not Found — Glassbox",
-      description: "The requested interpretability lab was not found. Browse all 20 Glassbox challenges.",
+      description: "The requested interpretability lab was not found. Browse all 28 Glassbox challenges.",
       canonicalPath: `/workbench/${route.problemId}`,
       noindex: true,
     };
@@ -157,7 +157,7 @@ function getRouteMeta(route: RouteState): {
   return {
     title: "Glassbox — Interactive AI & Mechanistic Interpretability Practice",
     description:
-      "LeetCode for AI Interpretability. Write real Python hooks, inspect live attention heatmaps & logit lenses, and solve 20 deterministic interpretability labs right in your browser.",
+      "LeetCode for AI Interpretability. Write real Python hooks, inspect live attention heatmaps & logit lenses, and solve 28 deterministic interpretability labs right in your browser.",
     canonicalPath: "/",
   };
 }
@@ -194,12 +194,26 @@ export default function App() {
   const rankInfo = getRankForXp(progress.xp);
 
   const navigate = useCallback((path: string) => {
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, "", path);
+    const [pathnamePart, hashPart] = path.split("#");
+    const targetUrl = hashPart ? `${pathnamePart}#${hashPart}` : pathnamePart;
+    if (window.location.pathname + window.location.hash !== targetUrl) {
+      window.history.pushState({}, "", targetUrl);
     }
-    setRoute(parseRoute(path));
+    setRoute(parseRoute(pathnamePart));
     setMobileOpen(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (hashPart) {
+      const tryScroll = (attempts = 0) => {
+        const el = document.getElementById(hashPart);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+        } else if (attempts < 12) {
+          setTimeout(() => tryScroll(attempts + 1), 80);
+        }
+      };
+      setTimeout(() => tryScroll(0), 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }, []);
 
   const runCloudSync = useCallback(async (activeSession?: AuthSession | null) => {
@@ -567,7 +581,7 @@ export default function App() {
             </div>
             <h1 className="text-3xl font-bold text-slate-50">Page not found</h1>
             <p className="text-sm text-slate-400">
-              We couldn&apos;t find <code className="font-mono text-slate-300">{route.path}</code>. Explore all 20 interactive interpretability challenges instead.
+              We couldn&apos;t find <code className="font-mono text-slate-300">{route.path}</code>. Explore all 28 interactive interpretability challenges instead.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
               <AppLink
@@ -582,7 +596,7 @@ export default function App() {
                 onNavigate={navigate}
                 className="rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 text-slate-100 font-medium px-4 py-2.5 text-sm transition"
               >
-                All 20 Problems
+                All 28 Problems
               </AppLink>
             </div>
           </div>

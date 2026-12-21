@@ -89,7 +89,7 @@ export function ProfilePage({
   const badges = computeAchievements(progress);
   const unlockedCount = badges.filter((b) => b.unlocked).length;
 
-  const tracks: Track[] = ["Foundations", "Circuits", "Features", "Safety", "Tracing"];
+  const tracks: Track[] = ["Foundations", "Circuits", "Features", "Safety", "Tracing", "Auditing", "Frontier"];
 
   const handleDownloadJson = () => {
     const blob = new Blob([exportProgressJson(progress)], { type: "application/json" });
@@ -170,7 +170,7 @@ export function ProfilePage({
             <div className="flex items-center gap-2.5 text-xs text-slate-300">
               <Cloud className="h-4 w-4 text-emerald-400 shrink-0" />
               <span>
-                <strong className="text-slate-100">Guest mode</strong> — progress is saved in this browser. Sign in free to sync across devices and unlock all 20 labs.
+                <strong className="text-slate-100">Guest mode</strong> — progress is saved in this browser. Sign in free to sync across devices and unlock all 28 labs.
               </span>
             </div>
             {onOpenAuth && (
@@ -337,7 +337,7 @@ export function ProfilePage({
             onNavigate={onNavigate}
             className="inline-block text-xs font-mono text-emerald-300 hover:text-emerald-200 transition"
           >
-            View 5-stage Skill Tree →
+            View 7-stage Skill Tree →
           </AppLink>
         </div>
       </div>

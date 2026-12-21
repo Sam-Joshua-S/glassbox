@@ -64,7 +64,7 @@ export function PricingPage({
             Founding Member Pass — $49 one-time
           </div>
           <p className="text-xs text-slate-300">
-            All 20 current labs are free with an account. Join the Founding Member waitlist ($49 one-time) for upcoming paid packs, video walkthroughs, and Founding Supporter perks.
+            All 28 current labs are free with an account. Join the Founding Member waitlist ($49 one-time) for upcoming paid packs, video walkthroughs, and Founding Supporter perks.
           </p>
         </div>
         <button
@@ -92,7 +92,7 @@ export function PricingPage({
             </div>
             <ul className="space-y-2.5 text-xs text-slate-300 pt-2">
               {[
-                "13 instant guest labs + all 7 advanced labs free with a Glassbox account (20/20 playable)",
+                "15 instant guest labs across all 7 tracks + all 13 advanced labs free with a Glassbox account (28/28 playable)",
                 "Real in-browser Pyodide + NumPy execution",
                 "Interactive Attention Heatmap & Logit Lens",
                 "Deterministic visible + hidden test suites",
@@ -119,7 +119,7 @@ export function PricingPage({
                 onClick={() => onOpenAuth("signup")}
                 className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 font-medium py-2 text-xs transition"
               >
-                Create Free Account (Unlock 20/20 Labs)
+                Create Free Account (Unlock 28/28 Labs)
               </button>
             )}
           </div>
@@ -146,7 +146,7 @@ export function PricingPage({
             </div>
             <ul className="space-y-2.5 text-xs text-slate-300 pt-2">
               {[
-                "All 20 current challenges + upcoming Frontier Lab Packs (coming soon)",
+                "All 28 current challenges + Production Bridge playbooks + upcoming Lab Packs (coming soon)",
                 "Coming soon: Step-by-step video walkthroughs & annotated circuit diagrams",
                 "Coming soon: Verified solver profile & certificates for GitHub / LinkedIn",
                 "Priority feedback channel & early access to new model architectures",
