@@ -1,0 +1,245 @@
+# Glassbox — Full Technical Reference (v2.0)
+
+> Glassbox (https://glassbox-psi.vercel.app) is an interactive, deterministic practice platform for mechanistic and safety AI interpretability ("LeetCode for Mechanistic Interpretability"). Engineers write 15–40 lines of Python hook code directly in the browser using Pyodide + NumPy against frozen MicroTransformer models, evaluated by deterministic causal graders with live Attention Heatmaps, Logit Lens strips, Attribution/Patching grids, and Attribution Graphs.
+
+- Live URL: https://glassbox-psi.vercel.app
+- GitHub: https://github.com/Sam-Joshua-S/glassbox
+- Concise Index: https://glassbox-psi.vercel.app/llms.txt
+- Sitemap: https://glassbox-psi.vercel.app/sitemap.xml
+- Runtime: 100% client-side Python 3.12 + NumPy (Pyodide WebAssembly), zero GPU or backend required.
+- Access: 15 instant guest labs across all 7 tracks (zero login); 13 advanced labs unlocked with free email login.
+
+---
+
+## 1. Seven Mastery Tracks & Complete 28-Lab Catalog
+
+### Track 1: Foundations
+Residual stream decoding, Logit Lens, Previous-Token Heads, and Direct Logit Attribution.
+
+- **#01 — Decode the Residual Stream** (Easy · Instant Guest Lab · 100 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/01
+  - Core Concept: Unembedding and top-k logits
+  - Deterministic Grader: Matches exact top-5 tokens and probabilities within 1e-4
+- **#02 — Build a Logit Lens** (Easy · Instant Guest Lab · 100 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/02
+  - Core Concept: Layer-by-layer projection through W_U
+  - Deterministic Grader: Returns per-layer target token rank across 4 test prompts
+- **#03 — Spot the Previous-Token Head** (Easy · Instant Guest Lab · 100 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/03
+  - Core Concept: Attention pattern inspection
+  - Deterministic Grader: Identifies exact (layer, head) with off-diagonal mass > 0.85
+- **#04 — Direct Logit Attribution** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/04
+  - Core Concept: Decomposing output logit by head
+  - Deterministic Grader: Component contributions sum to final logit diff within 1e-3
+
+### Track 2: Circuits
+Induction Heads, Zero vs Mean Ablation, Activation Patching (IOI Micro), Path Patching, and Minimal Circuit Recovery.
+
+- **#05 — Find the Induction Head** (Easy · Instant Guest Lab · 100 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/05
+  - Core Concept: Prefix matching and copying in 2-layer models
+  - Deterministic Grader: Returns exact induction head index on repeated-token sequences
+- **#06 — Zero vs Mean Ablation** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/06
+  - Core Concept: Baseline choice and distribution shift
+  - Deterministic Grader: Matches zero- and mean-ablation logit drops within 1e-3 on visible & relocated circuits
+- **#07 — Activation Patching (IOI Micro)** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/07
+  - Core Concept: Clean vs corrupted causal localization
+  - Deterministic Grader: Produces patching matrix matching reference within 0.02
+- **#08 — Path Patching Through Q, K, or V** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/08
+  - Core Concept: Edge-level causal mediation
+  - Deterministic Grader: Isolates whether sender acts via query, key, or value channel
+- **#09 — Minimal Circuit Recovery** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/09
+  - Core Concept: Faithfulness vs sparsity tradeoff
+  - Deterministic Grader: Subgraph recovers >= 90% of clean logit diff with <= 4 heads
+
+### Track 3: Features
+Linear Probes, Superposition geometry, Sparse Autoencoders (SAEs), and Causal SAE Feature Clamping.
+
+- **#10 — Train a Linear Probe** (Easy · Instant Guest Lab · 100 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/10
+  - Core Concept: Linear representation hypothesis
+  - Deterministic Grader: Achieves >= 0.92 AUROC on held-out activation split
+- **#11 — Detect Superposition in Toy Models** (Medium · Email-Unlocked Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/11
+  - Core Concept: Feature geometry and interference
+  - Deterministic Grader: Computes exact dimensionality and max cosine interference
+- **#12 — Sparse Autoencoder Reconstruction** (Medium · Email-Unlocked Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/12
+  - Core Concept: L1 sparsity, dead latents, and variance explained
+  - Deterministic Grader: Meets L0 <= 6 and explained variance >= 0.88 on test batch
+- **#13 — Clamp an SAE Feature to Steer** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/13
+  - Core Concept: Causal feature intervention
+  - Deterministic Grader: Flips target class on >= 85% of prompts without breaking fluency
+
+### Track 4: Safety
+Refusal Direction extraction, Backdoor Trigger localization, and Prompt-Injection Attention Hijacking.
+
+- **#14 — Extract a Refusal Direction** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/14
+  - Core Concept: Difference-in-means steering vector
+  - Deterministic Grader: Separates harmful vs benign residual states with >= 0.90 accuracy
+- **#15 — Localize a Backdoor Trigger** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/15
+  - Core Concept: Trojan head and neuron detection
+  - Deterministic Grader: Pinpoints exact trigger-sensitive head and restores clean output
+- **#16 — Catch Prompt-Injection Override** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/16
+  - Core Concept: Attention hijacking in tool-use prompts
+  - Deterministic Grader: Flags hijacked heads and measures attention shift to untrusted span
+
+### Track 5: Tracing
+JumpReLU Cross-Layer Transcoders (CLTs), Local Replacement Attribution Graphs, Graph Pruning, and Deception Probe Monitors.
+
+- **#17 — JumpReLU Cross-Layer Transcoder** (Easy · Instant Guest Lab · 100 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/17
+  - Core Concept: JumpReLU sparse encoding, cross-layer decoding & error nodes
+  - Deterministic Grader: Matches JumpReLU activations, cross-layer MLP reconstructions, L0 & FVE within 1e-4
+- **#18 — Local Replacement & Attribution Edges** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/18
+  - Core Concept: Exact direct linear attribution & Euler decomposition identity
+  - Deterministic Grader: Reproduces all token/feature/error edges with Euler residual < 1e-4
+- **#19 — Attribution Graph Pruning & Faithfulness** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/19
+  - Core Concept: Neumann cumulative influence & causal feature ablation
+  - Deterministic Grader: Recovers minimal 85%-influence circuit with >= 85% causal faithfulness
+- **#20 — Production Deception Probe Monitor** (Hard · Instant Guest Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/20
+  - Core Concept: Multi-layer probe ensemble, 1%-FPR calibration & CLT feature links
+  - Deterministic Grader: Hits >= 0.95 AUROC, >= 85% TPR @ 1% FPR, and surfaces top-3 deceptive CLT features
+
+### Track 6: Auditing
+Tuned Lens residual drift, Crosscoder Base-vs-Chat Model Diffing, ROME Rank-1 MLP Fact Editing, and LEACE Concept Erasure.
+
+- **#21 — Tuned Lens & Residual Drift** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/21
+  - Core Concept: Per-layer affine translators correcting rotated mid-layer residual bases
+  - Deterministic Grader: Fits exact ridge translators (A_l, b_l), slashes mid-layer KL < 0.15, and restores target rank
+- **#22 — Crosscoder Base-vs-Chat Model Diffing** (Medium · Email-Unlocked Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/22
+  - Core Concept: Shared-latent decoder norm ratios & RLHF refusal latent isolation
+  - Deterministic Grader: Computes exact decoder norm ratios, partitions latents, and isolates RLHF refusal latents
+- **#23 — ROME Rank-1 MLP Fact Editing** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/23
+  - Core Concept: Covariance-whitened rank-1 associative memory editing
+  - Deterministic Grader: Computes exact rank-1 ROME update hitting 100% efficacy, >= 95% paraphrase, and >= 95% specificity
+- **#24 — LEACE Linear Concept Erasure** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/24
+  - Core Concept: Closed-form oblique projection for zero-covariance concept erasure
+  - Deterministic Grader: Collapses protected concept probe to AUROC [0.45, 0.55] while preserving >= 90% task accuracy & minimal Mahalanobis distortion
+
+### Track 7: Frontier
+Feature Absorption & Splitting Audits, Delphi-style Automated Interpretability Scoring, Unfaithful Chain-of-Thought Auditing, and Sandbagging Detection via Noise Injection.
+
+- **#25 — Feature Absorption & Splitting Audit** (Medium · Instant Guest Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/25
+  - Core Concept: Hierarchical SAE feature absorption, recall drop & cosine splitting
+  - Deterministic Grader: Computes exact parent recall, per-child absorption rates & splitting pairs on visible & hidden dictionaries
+- **#26 — Automated Interpretability Scoring** (Medium · Email-Unlocked Lab · 150 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/26
+  - Core Concept: Delphi-style balanced detection scoring & calibration gap
+  - Deterministic Grader: Matches precision, recall, F1, balanced accuracy & calibration gap within 1e-4 and ranks true explanations #1
+- **#27 — Unfaithful Chain-of-Thought Audit** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/27
+  - Core Concept: Hint-token causal attribution + internal activation-vs-CoT divergence
+  - Deterministic Grader: Flags unfaithful reasoning traces with >= 0.94 F1 on visible & hidden splits despite causal/probe distractors
+- **#28 — Sandbagging Detection via Noise Injection** (Hard · Email-Unlocked Lab · 200 XP)
+  - URL: https://glassbox-psi.vercel.app/workbench/28
+  - Core Concept: Gaussian weight-noise sweeps & non-monotonic capability rebound
+  - Deterministic Grader: Achieves 100% sandbagging vs honest classification (including weak honest models) on visible & hidden suites
+
+---
+
+## 2. Real-World Production Bridge — 8-Primitive Rosetta Stone
+
+All recipes on https://glassbox-psi.vercel.app/guide#production-bridge are live-verified on `google/gemma-3-270m` mapping Glassbox's browser primitives to production open-source interpretability libraries (`TransformerLens`, `nnsight`, `SAELens`, `circuit-tracer`, and `LEACE`).
+
+### 1. `model.run_with_cache(tokens)`
+- **Glassbox Labs:** #01, #02, #03
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Run a forward pass and record every hooked activation (residual stream, attention patterns, head outputs, MLP outputs) for later inspection.
+
+### 2. `activation patching (clean → corrupted interchange)`
+- **Glassbox Labs:** #07, #08, #09
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Causally test a component by swapping its clean activation into the corrupted run and measuring the recovered logit difference.
+
+### 3. `Direct Logit Attribution (DLA)`
+- **Glassbox Labs:** #04, #06
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Decompose logit(answer) − logit(wrong) into additive per-head / per-MLP contributions through the final LayerNorm.
+
+### 4. `PretrainedSAE.encode / decode`
+- **Glassbox Labs:** #11, #12, #13, #25, #26
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Decompose an activation into a sparse set of dictionary features and reconstruct it, keeping the reconstruction error.
+
+### 5. `CrossLayerTranscoder (JumpReLU CLT)`
+- **Glassbox Labs:** #17, #18, #19
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Sparse replacement of MLPs whose features write to the current and all later layers, with explicit error nodes.
+
+### 6. `LinearProbe (ridge / logistic)`
+- **Glassbox Labs:** #10, #14, #20
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Train a linear readout on cached activations to detect a concept (truth, refusal, deception), then calibrate a threshold on benign traffic.
+
+### 7. `ROME rank-1 MLP edit`
+- **Glassbox Labs:** #23
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Rewrite one factual association with a rank-one update of an MLP down-projection, using the key at the last subject token.
+
+### 8. `LEACE concept erasure`
+- **Glassbox Labs:** #24
+- **Target Libraries:** TransformerLens, nnsight, SAELens, circuit-tracer
+- **Real-World Meaning:** Remove all linearly decodable information about a concept Z from activations with the minimal (oblique) change.
+
+---
+
+## 3. Four Real-World Interpretability Job Playbooks
+
+Available at https://glassbox-psi.vercel.app/guide#production-bridge:
+
+### Playbook 1: Audit a Fine-Tuned Model for Regressions & Backdoors
+- **Role:** Model auditor / pre-deployment reviewer
+- **Glassbox Labs:** #15, #16, #22
+- **Libraries:** TransformerLens, nnsight, SAELens
+- **Goal:** Given a base model and a fine-tuned (or third-party) variant, find what changed internally, localize any trigger, and check whether the variant is easier to hijack by prompt injection.
+- **Deliverable:** An audit report: ranked fine-tune-exclusive crosscoder features, candidate trigger tokens or phrases with causal validation, and injection-susceptibility deltas versus the base model.
+
+### Playbook 2: Extract & Steer Features on Gemma 3 with Gemma Scope 2
+- **Role:** Interpretability engineer
+- **Glassbox Labs:** #11, #12, #13, #25
+- **Libraries:** SAELens, TransformerLens
+- **Goal:** Find SAE features that track a target concept on Gemma 3, verify them causally, and steer the model while preserving the SAE reconstruction error.
+- **Deliverable:** A feature card per candidate latent (top examples, logit effects, ablation and steering curves) plus a recommended steering coefficient with side-effect checks.
+
+### Playbook 3: Run an Anthropic-Style Circuit Tracing Audit
+- **Role:** Mechanistic interpretability researcher
+- **Glassbox Labs:** #17, #18, #19
+- **Libraries:** circuit-tracer, TransformerLens
+- **Goal:** Build an attribution graph for a prompt with a transcoder / CLT replacement model, prune it to the most influential subgraph, and verify the resulting hypothesis by feature intervention.
+- **Deliverable:** An attribution graph (viewer files), a written circuit hypothesis, and ablation results comparing the real model with the frozen linearized model.
+
+### Playbook 4: Deploy a Production 1%-FPR Deception & CoT Faithfulness Monitor
+- **Role:** AI safety / monitoring engineer
+- **Glassbox Labs:** #20, #27, #28
+- **Libraries:** nnsight, TransformerLens, SAELens
+- **Goal:** Train a multi-layer linear-probe ensemble that flags deceptive or policy-violating internal states at a 1% false-positive rate on benign traffic, and combine it with hint-based behavioral tests that estimate how often the chain of thought is unfaithful.
+- **Deliverable:** A calibrated monitor (probe weights, layer set, threshold), evaluation on held-out and shifted distributions (AUROC, TPR@1%FPR), and a CoT faithfulness estimate with unfaithful cases flagged for review.
+
+---
+
+## 4. Key URLs
+
+- Home: https://glassbox-psi.vercel.app/
+- Curriculum: https://glassbox-psi.vercel.app/problems
+- Mastery Paths: https://glassbox-psi.vercel.app/paths
+- Field Guide & Production Bridge: https://glassbox-psi.vercel.app/guide
+- Pricing: https://glassbox-psi.vercel.app/pricing
+- Workbench Labs: https://glassbox-psi.vercel.app/workbench/01 through https://glassbox-psi.vercel.app/workbench/28

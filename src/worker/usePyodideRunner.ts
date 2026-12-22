@@ -88,6 +88,7 @@ interface PendingEntry {
 export function usePyodideRunner() {
   const workerRef = useRef<Worker | null>(null);
   const workerReadyRef = useRef<boolean>(false);
+  const warmupStartedRef = useRef<boolean>(false);
   const pendingRef = useRef<Map<string, PendingEntry>>(new Map());
   const [workerState, setWorkerState] = useState<WorkerState>("idle");
   const [statusMessage, setStatusMessage] = useState<string>("Python sandbox ready on demand");
@@ -107,6 +108,7 @@ export function usePyodideRunner() {
       workerRef.current = null;
     }
     workerReadyRef.current = false;
+    warmupStartedRef.current = false;
     const entries = Array.from(pendingRef.current.values());
     pendingRef.current.clear();
     for (const entry of entries) {
@@ -147,13 +149,17 @@ export function usePyodideRunner() {
         const msg = event.data;
         if (!msg) return;
         if (msg.type === "status") {
-          setWorkerState(msg.status);
-          setStatusMessage(msg.message);
           if (msg.status === "ready" || msg.status === "running") {
             workerReadyRef.current = true;
+            const hasQueued = pendingRef.current.size > 0;
+            setWorkerState(hasQueued ? "running" : msg.status);
+            setStatusMessage(hasQueued ? "Running Python submission..." : msg.message);
             for (const [reqId, entry] of pendingRef.current.entries()) {
               armTimeout(reqId, entry);
             }
+          } else {
+            setWorkerState(msg.status);
+            setStatusMessage(msg.message);
           }
         } else if (msg.type === "result") {
           workerReadyRef.current = true;
@@ -190,19 +196,26 @@ export function usePyodideRunner() {
   }, [armTimeout, clearEntry, resetWorkerWithError]);
 
   const warmup = useCallback(() => {
+    if (warmupStartedRef.current) return;
+    warmupStartedRef.current = true;
     const worker = getWorker();
-    if (workerState === "idle") {
-      setWorkerState("loading");
-      setStatusMessage("Initializing Python + NumPy Web Worker...");
-      worker.postMessage({ type: "warmup" });
-    }
-  }, [getWorker, workerState]);
+    setWorkerState("loading");
+    setStatusMessage("Initializing Python + NumPy Web Worker...");
+    worker.postMessage({ type: "warmup" });
+  }, [getWorker]);
 
   const execute = useCallback(
     (problemId: string, code: string, mode: "run" | "submit"): Promise<ExecutionResult> => {
       const worker = getWorker();
       const requestId = "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
-      setWorkerState((prev) => (prev === "ready" ? "running" : "loading"));
+      if (workerReadyRef.current) {
+        setWorkerState("running");
+        setStatusMessage("Running Python submission...");
+      } else {
+        warmupStartedRef.current = true;
+        setWorkerState("loading");
+        setStatusMessage("Starting Python + NumPy — your run is queued...");
+      }
       return new Promise<ExecutionResult>((resolve) => {
         const entry: PendingEntry = { resolve, mode, timer: null };
         pendingRef.current.set(requestId, entry);

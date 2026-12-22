@@ -1,4 +1,23 @@
 User-agent: *
 Allow: /
 
+# Explicitly welcome AI search & research crawlers
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
 Sitemap: https://glassbox-psi.vercel.app/sitemap.xml

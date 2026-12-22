@@ -1,4 +1,6 @@
 {
+  "cleanUrls": true,
+  "trailingSlash": false,
   "headers": [
     {
       "source": "/assets/(.*)",
@@ -24,6 +26,26 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/problems",
+      "destination": "/problems/index.html"
+    },
+    {
+      "source": "/paths",
+      "destination": "/paths/index.html"
+    },
+    {
+      "source": "/guide",
+      "destination": "/guide/index.html"
+    },
+    {
+      "source": "/pricing",
+      "destination": "/pricing/index.html"
+    },
+    {
+      "source": "/workbench/:id(0[1-9]|1[0-9]|2[0-8])",
+      "destination": "/workbench/:id/index.html"
+    },
     {
       "source": "/(.*)",
       "destination": "/index.html"

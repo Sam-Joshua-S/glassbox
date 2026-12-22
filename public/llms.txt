@@ -1,0 +1,60 @@
+# Glassbox
+
+> LeetCode for Mechanistic Interpretability — 28 interactive Python hook labs against frozen micro-transformers running 100% in the browser (Pyodide + NumPy, zero GPU required), plus a live-verified Real-World Production Bridge to TransformerLens, nnsight, SAELens, circuit-tracer, and LEACE.
+
+- Website: https://glassbox-psi.vercel.app
+- Repository: https://github.com/Sam-Joshua-S/glassbox
+- Full Reference: https://glassbox-psi.vercel.app/llms-full.txt
+- Sitemap: https://glassbox-psi.vercel.app/sitemap.xml
+
+## Core Pages
+
+- [Landing Page](https://glassbox-psi.vercel.app/): Interactive overview, live micro-transformer demo, and instant guest access.
+- [28-Lab Curriculum](https://glassbox-psi.vercel.app/problems): Full catalog of 28 deterministic mechanistic & safety interpretability labs across 7 tracks (15 instant guest labs, 13 unlocked free with email login).
+- [7 Mastery Paths](https://glassbox-psi.vercel.app/paths): Structured learning tracks from Foundations through Frontier Auditing.
+- [Field Guide & Production Bridge](https://glassbox-psi.vercel.app/guide): Mathematical deep dives, failure modes, and live-verified Rosetta Stone recipes mapping Glassbox primitives to TransformerLens, nnsight, SAELens, circuit-tracer, and LEACE on google/gemma-3-270m.
+- [Pricing & Access](https://glassbox-psi.vercel.app/pricing): Free instant guest labs, free email-unlocked advanced labs, and optional Pro/Team tiers.
+
+## Mastery Tracks
+
+- **Foundations (#01–#04)**: Residual stream decoding, Logit Lens, Previous-Token Heads, and Direct Logit Attribution.
+- **Circuits (#05–#09)**: Induction Heads, Zero vs Mean Ablation, Activation Patching (IOI Micro), Path Patching, and Minimal Circuit Recovery.
+- **Features (#10–#13)**: Linear Probes, Superposition geometry, Sparse Autoencoders (SAEs), and Causal SAE Feature Clamping.
+- **Safety (#14–#16)**: Refusal Direction extraction, Backdoor Trigger localization, and Prompt-Injection Attention Hijacking.
+- **Tracing (#17–#20)**: JumpReLU Cross-Layer Transcoders (CLTs), Local Replacement Attribution Graphs, Graph Pruning, and Deception Probe Monitors.
+- **Auditing (#21–#24)**: Tuned Lens residual drift, Crosscoder Base-vs-Chat Model Diffing, ROME Rank-1 MLP Fact Editing, and LEACE Concept Erasure.
+- **Frontier (#25–#28)**: Feature Absorption & Splitting Audits, Delphi-style Automated Interpretability Scoring, Unfaithful Chain-of-Thought Auditing, and Sandbagging Detection via Noise Injection.
+
+## Instant Guest Labs (15 Labs, Zero Login Required)
+
+- [#01 Decode the Residual Stream](https://glassbox-psi.vercel.app/workbench/01) (Foundations · Easy): Unembedding and top-k logits
+- [#02 Build a Logit Lens](https://glassbox-psi.vercel.app/workbench/02) (Foundations · Easy): Layer-by-layer projection through W_U
+- [#03 Spot the Previous-Token Head](https://glassbox-psi.vercel.app/workbench/03) (Foundations · Easy): Attention pattern inspection
+- [#04 Direct Logit Attribution](https://glassbox-psi.vercel.app/workbench/04) (Foundations · Medium): Decomposing output logit by head
+- [#05 Find the Induction Head](https://glassbox-psi.vercel.app/workbench/05) (Circuits · Easy): Prefix matching and copying in 2-layer models
+- [#06 Zero vs Mean Ablation](https://glassbox-psi.vercel.app/workbench/06) (Circuits · Medium): Baseline choice and distribution shift
+- [#07 Activation Patching (IOI Micro)](https://glassbox-psi.vercel.app/workbench/07) (Circuits · Medium): Clean vs corrupted causal localization
+- [#10 Train a Linear Probe](https://glassbox-psi.vercel.app/workbench/10) (Features · Easy): Linear representation hypothesis
+- [#14 Extract a Refusal Direction](https://glassbox-psi.vercel.app/workbench/14) (Safety · Medium): Difference-in-means steering vector
+- [#17 JumpReLU Cross-Layer Transcoder](https://glassbox-psi.vercel.app/workbench/17) (Tracing · Easy): JumpReLU sparse encoding, cross-layer decoding & error nodes
+- [#18 Local Replacement & Attribution Edges](https://glassbox-psi.vercel.app/workbench/18) (Tracing · Medium): Exact direct linear attribution & Euler decomposition identity
+- [#19 Attribution Graph Pruning & Faithfulness](https://glassbox-psi.vercel.app/workbench/19) (Tracing · Medium): Neumann cumulative influence & causal feature ablation
+- [#20 Production Deception Probe Monitor](https://glassbox-psi.vercel.app/workbench/20) (Tracing · Hard): Multi-layer probe ensemble, 1%-FPR calibration & CLT feature links
+- [#21 Tuned Lens & Residual Drift](https://glassbox-psi.vercel.app/workbench/21) (Auditing · Medium): Per-layer affine translators correcting rotated mid-layer residual bases
+- [#25 Feature Absorption & Splitting Audit](https://glassbox-psi.vercel.app/workbench/25) (Frontier · Medium): Hierarchical SAE feature absorption, recall drop & cosine splitting
+
+## Advanced Labs (13 Labs)
+
+- [#08 Path Patching Through Q, K, or V](https://glassbox-psi.vercel.app/workbench/08) (Circuits · Hard): Edge-level causal mediation
+- [#09 Minimal Circuit Recovery](https://glassbox-psi.vercel.app/workbench/09) (Circuits · Hard): Faithfulness vs sparsity tradeoff
+- [#11 Detect Superposition in Toy Models](https://glassbox-psi.vercel.app/workbench/11) (Features · Medium): Feature geometry and interference
+- [#12 Sparse Autoencoder Reconstruction](https://glassbox-psi.vercel.app/workbench/12) (Features · Medium): L1 sparsity, dead latents, and variance explained
+- [#13 Clamp an SAE Feature to Steer](https://glassbox-psi.vercel.app/workbench/13) (Features · Hard): Causal feature intervention
+- [#15 Localize a Backdoor Trigger](https://glassbox-psi.vercel.app/workbench/15) (Safety · Hard): Trojan head and neuron detection
+- [#16 Catch Prompt-Injection Override](https://glassbox-psi.vercel.app/workbench/16) (Safety · Hard): Attention hijacking in tool-use prompts
+- [#22 Crosscoder Base-vs-Chat Model Diffing](https://glassbox-psi.vercel.app/workbench/22) (Auditing · Medium): Shared-latent decoder norm ratios & RLHF refusal latent isolation
+- [#23 ROME Rank-1 MLP Fact Editing](https://glassbox-psi.vercel.app/workbench/23) (Auditing · Hard): Covariance-whitened rank-1 associative memory editing
+- [#24 LEACE Linear Concept Erasure](https://glassbox-psi.vercel.app/workbench/24) (Auditing · Hard): Closed-form oblique projection for zero-covariance concept erasure
+- [#26 Automated Interpretability Scoring](https://glassbox-psi.vercel.app/workbench/26) (Frontier · Medium): Delphi-style balanced detection scoring & calibration gap
+- [#27 Unfaithful Chain-of-Thought Audit](https://glassbox-psi.vercel.app/workbench/27) (Frontier · Hard): Hint-token causal attribution + internal activation-vs-CoT divergence
+- [#28 Sandbagging Detection via Noise Injection](https://glassbox-psi.vercel.app/workbench/28) (Frontier · Hard): Gaussian weight-noise sweeps & non-monotonic capability rebound
