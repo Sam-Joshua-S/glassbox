@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 export interface TestCaseResult {
   name: string;
@@ -85,160 +85,250 @@ interface PendingEntry {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-export function usePyodideRunner() {
-  const workerRef = useRef<Worker | null>(null);
-  const workerReadyRef = useRef<boolean>(false);
-  const warmupStartedRef = useRef<boolean>(false);
-  const pendingRef = useRef<Map<string, PendingEntry>>(new Map());
-  const [workerState, setWorkerState] = useState<WorkerState>("idle");
-  const [statusMessage, setStatusMessage] = useState<string>("Python sandbox ready on demand");
+// ---------------------------------------------------------------------------
+// Module-level singleton Python sandbox.
+//
+// The Pyodide worker lives outside React, so navigating between "/", "/problems"
+// and "/workbench/:id" (or between labs) never tears it down or re-downloads
+// Pyodide + NumPy. Components subscribe to its state instead of owning it.
+// ---------------------------------------------------------------------------
 
-  const clearEntry = useCallback((requestId: string): PendingEntry | undefined => {
-    const entry = pendingRef.current.get(requestId);
-    if (entry) {
-      if (entry.timer !== null) clearTimeout(entry.timer);
-      pendingRef.current.delete(requestId);
-    }
-    return entry;
-  }, []);
+interface SandboxSnapshot {
+  workerState: WorkerState;
+  statusMessage: string;
+}
 
-  const resetWorkerWithError = useCallback((errorMessage: string) => {
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-    }
-    workerReadyRef.current = false;
-    warmupStartedRef.current = false;
-    const entries = Array.from(pendingRef.current.values());
-    pendingRef.current.clear();
-    for (const entry of entries) {
-      if (entry.timer !== null) clearTimeout(entry.timer);
-      entry.resolve({
-        passed: false,
-        mode: entry.mode,
-        runtime_ms: EXEC_TIMEOUT_MS,
-        stdout: "",
-        error: errorMessage,
-        tests: [],
-        telemetry: null,
-      });
-    }
-    setWorkerState("idle");
-    setStatusMessage("Sandbox reset — ready for next run");
-  }, []);
+let worker: Worker | null = null;
+let workerReady = false;
+let warmupStarted = false;
+let warmupStartedAt: number | null = null;
+let readyReported = false;
+const pending = new Map<string, PendingEntry>();
+const listeners = new Set<() => void>();
+let snapshot: SandboxSnapshot = {
+  workerState: "idle",
+  statusMessage: "Python sandbox ready on demand",
+};
 
-  const armTimeout = useCallback(
-    (requestId: string, entry: PendingEntry) => {
-      if (entry.timer !== null) return;
-      entry.timer = setTimeout(() => {
-        if (!pendingRef.current.has(requestId)) return;
-        resetWorkerWithError(
-          "Execution timed out after 12s — check for infinite loops or heavy recursion. The Python sandbox has been cleanly restarted."
-        );
-      }, EXEC_TIMEOUT_MS);
-    },
-    [resetWorkerWithError]
-  );
+function setSnapshot(workerState: WorkerState, statusMessage: string) {
+  if (snapshot.workerState === workerState && snapshot.statusMessage === statusMessage) return;
+  snapshot = { workerState, statusMessage };
+  for (const l of Array.from(listeners)) l();
+}
 
-  const getWorker = useCallback(() => {
-    if (!workerRef.current) {
-      const worker = new Worker(new URL("./pyodideWorker.ts", import.meta.url), {
-        type: "module",
-      });
-      worker.onmessage = (event: MessageEvent) => {
-        const msg = event.data;
-        if (!msg) return;
-        if (msg.type === "status") {
-          if (msg.status === "ready" || msg.status === "running") {
-            workerReadyRef.current = true;
-            const hasQueued = pendingRef.current.size > 0;
-            setWorkerState(hasQueued ? "running" : msg.status);
-            setStatusMessage(hasQueued ? "Running Python submission..." : msg.message);
-            for (const [reqId, entry] of pendingRef.current.entries()) {
-              armTimeout(reqId, entry);
-            }
-          } else {
-            setWorkerState(msg.status);
-            setStatusMessage(msg.message);
+function now(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function reportReady() {
+  if (readyReported || warmupStartedAt === null) return;
+  readyReported = true;
+  const loadMs = Math.round(now() - warmupStartedAt);
+  // Dynamic import keeps telemetry decoupled; emitted once per page session.
+  void import("../lib/telemetry")
+    .then(({ trackPyodideReady }) => trackPyodideReady(loadMs))
+    .catch(() => {
+      // Telemetry is best-effort.
+    });
+}
+
+function clearEntry(requestId: string): PendingEntry | undefined {
+  const entry = pending.get(requestId);
+  if (entry) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    pending.delete(requestId);
+  }
+  return entry;
+}
+
+function resetWorkerWithError(errorMessage: string) {
+  if (worker) {
+    worker.terminate();
+    worker = null;
+  }
+  workerReady = false;
+  warmupStarted = false;
+  const entries = Array.from(pending.values());
+  pending.clear();
+  for (const entry of entries) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.resolve({
+      passed: false,
+      mode: entry.mode,
+      runtime_ms: EXEC_TIMEOUT_MS,
+      stdout: "",
+      error: errorMessage,
+      tests: [],
+      telemetry: null,
+    });
+  }
+  setSnapshot("idle", "Sandbox reset — ready for next run");
+}
+
+function armTimeout(requestId: string, entry: PendingEntry) {
+  if (entry.timer !== null) return;
+  entry.timer = setTimeout(() => {
+    if (!pending.has(requestId)) return;
+    resetWorkerWithError(
+      "Execution timed out after 12s — check for infinite loops or heavy recursion. The Python sandbox has been cleanly restarted."
+    );
+  }, EXEC_TIMEOUT_MS);
+}
+
+function getWorker(): Worker {
+  if (!worker) {
+    const w = new Worker(new URL("./pyodideWorker.ts", import.meta.url), {
+      type: "module",
+    });
+    w.onmessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg) return;
+      if (msg.type === "status") {
+        if (msg.status === "ready" || msg.status === "running") {
+          workerReady = true;
+          reportReady();
+          const hasQueued = pending.size > 0;
+          setSnapshot(
+            hasQueued ? "running" : msg.status,
+            hasQueued ? "Running Python submission..." : msg.message
+          );
+          for (const [reqId, entry] of pending.entries()) {
+            armTimeout(reqId, entry);
           }
-        } else if (msg.type === "result") {
-          workerReadyRef.current = true;
-          setWorkerState("ready");
-          const entry = clearEntry(msg.requestId);
-          if (entry) {
-            entry.resolve(msg.result);
-          }
-        } else if (msg.type === "error") {
-          setWorkerState("error");
-          setStatusMessage(msg.error || "Python worker error");
-          const entry = clearEntry(msg.requestId);
-          if (entry) {
-            entry.resolve({
-              passed: false,
-              mode: entry.mode,
-              runtime_ms: 0,
-              stdout: "",
-              error: msg.error || "Python runtime failed to initialize.",
-              tests: [],
-              telemetry: null,
-            });
-          }
+        } else {
+          setSnapshot(msg.status, msg.message);
         }
-      };
-      worker.onerror = (err: ErrorEvent) => {
-        resetWorkerWithError(
-          err.message || "Python Web Worker crashed unexpectedly. Sandbox restarted."
-        );
-      };
-      workerRef.current = worker;
+      } else if (msg.type === "result") {
+        workerReady = true;
+        reportReady();
+        setSnapshot("ready", snapshot.statusMessage);
+        const entry = clearEntry(msg.requestId);
+        if (entry) {
+          entry.resolve(msg.result);
+        }
+      } else if (msg.type === "error") {
+        setSnapshot("error", msg.error || "Python worker error");
+        const entry = clearEntry(msg.requestId);
+        if (entry) {
+          entry.resolve({
+            passed: false,
+            mode: entry.mode,
+            runtime_ms: 0,
+            stdout: "",
+            error: msg.error || "Python runtime failed to initialize.",
+            tests: [],
+            telemetry: null,
+          });
+        }
+      }
+    };
+    w.onerror = (err: ErrorEvent) => {
+      resetWorkerWithError(
+        err.message || "Python Web Worker crashed unexpectedly. Sandbox restarted."
+      );
+    };
+    worker = w;
+  }
+  return worker;
+}
+
+/** Start loading Pyodide + NumPy in the shared worker (idempotent). */
+export function warmupPyodide(): void {
+  if (typeof Worker === "undefined") return;
+  if (warmupStarted) return;
+  warmupStarted = true;
+  if (warmupStartedAt === null) warmupStartedAt = now();
+  const w = getWorker();
+  if (!workerReady) {
+    setSnapshot("loading", "Initializing Python + NumPy Web Worker...");
+  }
+  w.postMessage({ type: "warmup" });
+}
+
+let prewarmScheduled = false;
+
+/**
+ * Gently prewarm the Python sandbox after the page has loaded and the main
+ * thread is idle, so it never competes with first paint / LCP. Skipped for
+ * visitors who asked to save data.
+ */
+export function prewarmPyodideInBackground(): void {
+  if (typeof window === "undefined" || prewarmScheduled || warmupStarted) return;
+  prewarmScheduled = true;
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (conn?.saveData) return;
+
+  const kick = () => {
+    const idle = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      }
+    ).requestIdleCallback;
+    if (typeof idle === "function") {
+      idle(() => warmupPyodide(), { timeout: 4000 });
+    } else {
+      window.setTimeout(() => warmupPyodide(), 1200);
     }
-    return workerRef.current;
-  }, [armTimeout, clearEntry, resetWorkerWithError]);
+  };
+
+  if (document.readyState === "complete") {
+    window.setTimeout(kick, 300);
+  } else {
+    window.addEventListener("load", () => window.setTimeout(kick, 300), { once: true });
+  }
+}
+
+export function executePython(
+  problemId: string,
+  code: string,
+  mode: "run" | "submit"
+): Promise<ExecutionResult> {
+  const w = getWorker();
+  const requestId = "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+  if (workerReady) {
+    setSnapshot("running", "Running Python submission...");
+  } else {
+    warmupStarted = true;
+    if (warmupStartedAt === null) warmupStartedAt = now();
+    setSnapshot("loading", "Starting Python + NumPy — your run is queued...");
+  }
+  return new Promise<ExecutionResult>((resolve) => {
+    const entry: PendingEntry = { resolve, mode, timer: null };
+    pending.set(requestId, entry);
+    if (workerReady) {
+      armTimeout(requestId, entry);
+    }
+    w.postMessage({ type: "run", requestId, problemId, code, mode });
+  });
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getSnapshot(): SandboxSnapshot {
+  return snapshot;
+}
+
+/**
+ * React binding for the shared Python sandbox. Unmounting a component only
+ * unsubscribes; the worker itself stays alive for the rest of the page session.
+ */
+export function usePyodideRunner() {
+  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const warmup = useCallback(() => {
-    if (warmupStartedRef.current) return;
-    warmupStartedRef.current = true;
-    const worker = getWorker();
-    setWorkerState("loading");
-    setStatusMessage("Initializing Python + NumPy Web Worker...");
-    worker.postMessage({ type: "warmup" });
-  }, [getWorker]);
-
-  const execute = useCallback(
-    (problemId: string, code: string, mode: "run" | "submit"): Promise<ExecutionResult> => {
-      const worker = getWorker();
-      const requestId = "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
-      if (workerReadyRef.current) {
-        setWorkerState("running");
-        setStatusMessage("Running Python submission...");
-      } else {
-        warmupStartedRef.current = true;
-        setWorkerState("loading");
-        setStatusMessage("Starting Python + NumPy — your run is queued...");
-      }
-      return new Promise<ExecutionResult>((resolve) => {
-        const entry: PendingEntry = { resolve, mode, timer: null };
-        pendingRef.current.set(requestId, entry);
-        if (workerReadyRef.current) {
-          armTimeout(requestId, entry);
-        }
-        worker.postMessage({ type: "run", requestId, problemId, code, mode });
-      });
-    },
-    [armTimeout, getWorker]
-  );
-
-  useEffect(() => {
-    return () => {
-      for (const entry of pendingRef.current.values()) {
-        if (entry.timer !== null) clearTimeout(entry.timer);
-      }
-      pendingRef.current.clear();
-      workerRef.current?.terminate();
-      workerRef.current = null;
-      workerReadyRef.current = false;
-    };
+    warmupPyodide();
   }, []);
 
-  return { workerState, statusMessage, warmup, execute };
+  const execute = useCallback(
+    (problemId: string, code: string, mode: "run" | "submit"): Promise<ExecutionResult> =>
+      executePython(problemId, code, mode),
+    []
+  );
+
+  return { workerState: snap.workerState, statusMessage: snap.statusMessage, warmup, execute };
 }

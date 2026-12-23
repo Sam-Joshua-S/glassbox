@@ -256,9 +256,21 @@ Thanks,
         <ShieldCheck className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
           <span className="text-slate-200 font-medium">Global Merchant-of-Record Billing:</span>{" "}
-          When paid tiers open, checkout will be handled by a Merchant of Record (Paddle, Lemon Squeezy, or Dodo Payments) so international sales tax, VAT, and B2B invoices are handled automatically.
+          When paid tiers open, checkout will be handled securely by a Merchant of Record, with international card and UPI payments and automatic sales tax, VAT, and GST invoicing. India purchasing-power pricing: Pro at ₹999/mo or ₹6,999/yr, and the Founding Member Pass at $49 one-time (₹1,999 in India).
         </p>
       </div>
+      <nav className="flex flex-wrap items-center justify-center gap-4 text-xs font-mono text-slate-500" aria-label="Legal">
+        <span>Purchases are covered by our</span>
+        <AppLink href="/refund" onNavigate={onNavigate} className="hover:text-slate-300 underline underline-offset-2 transition">
+          Refund Policy
+        </AppLink>
+        <AppLink href="/terms" onNavigate={onNavigate} className="hover:text-slate-300 underline underline-offset-2 transition">
+          Terms of Service
+        </AppLink>
+        <AppLink href="/privacy" onNavigate={onNavigate} className="hover:text-slate-300 underline underline-offset-2 transition">
+          Privacy Policy
+        </AppLink>
+      </nav>
     </div>
   );
 }

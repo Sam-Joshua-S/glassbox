@@ -350,4 +350,54 @@ for (let i = 0; i < problems.length; i++) {
   generated++;
 }
 
+// 6. Legal pages: /terms, /privacy, /refund
+const legalPages = [
+  {
+    routePath: "/terms",
+    title: "Terms of Service — Glassbox",
+    description:
+      "Terms of Service for Glassbox, the in-browser mechanistic interpretability practice platform operated by Sam Joshua S.",
+    heading: "Glassbox Terms of Service",
+    body: "Educational software license, acceptable use, intellectual property, payments via Merchant of Record, and governing law (India).",
+  },
+  {
+    routePath: "/privacy",
+    title: "Privacy Policy — Glassbox",
+    description:
+      "How Glassbox handles optional account data, solve progress, and anonymous product telemetry. No third-party ad trackers and no selling of data.",
+    heading: "Glassbox Privacy Policy",
+    body: "What Glassbox collects (optional email account via Supabase, solve progress, anonymous product telemetry), what it does not collect (no third-party ad trackers, no selling of data), and how to request deletion.",
+  },
+  {
+    routePath: "/refund",
+    title: "Refund &amp; Cancellation Policy — Glassbox",
+    description:
+      "Glassbox refund policy: 14-day full refunds on Pro and Founding Member purchases, plus subscription cancellation terms.",
+    heading: "Glassbox Refund &amp; Cancellation Policy",
+    body: "14-day full refund policy for Glassbox Pro and Founding Member Pass purchases, how to request a refund, and subscription cancellation terms.",
+  },
+];
+
+for (const lp of legalPages) {
+  renderRoute({
+    routePath: lp.routePath,
+    title: lp.title.replace(/&amp;/g, "&"),
+    description: lp.description,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: lp.title.replace(/&amp;/g, "&"),
+      description: lp.description,
+      url: baseUrl + lp.routePath,
+      isPartOf: { "@type": "WebSite", name: "Glassbox", url: baseUrl },
+    },
+    noscriptHtml: [
+      "        <h1>" + lp.heading + "</h1>",
+      "        <p>" + lp.body + "</p>",
+      '        <p><a href="/pricing">Pricing</a> · <a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a> · <a href="/refund">Refund Policy</a></p>',
+    ].join("\n"),
+  });
+  generated++;
+}
+
 console.log(`prerender-seo: generated ${generated} static per-route SEO HTML files in dist/`);

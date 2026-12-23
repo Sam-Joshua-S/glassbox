@@ -351,8 +351,26 @@ function WorkbenchInner({
     setActiveRunMode(mode);
     setBottomTab("tests");
     let res: ExecutionResult;
+    let autoPromoted = false;
+    let runVisiblePassed: boolean | null = null;
     try {
       res = await execute(problem.id, code, mode);
+      // Run -> Submit auto-promotion: "Run" only grades visible tests. If every
+      // visible test passed cleanly, immediately grade the full suite (hidden
+      // tests included) so a correct solution earns Accepted without a second click.
+      const visibleClean =
+        mode === "run" &&
+        res.passed &&
+        !res.error &&
+        res.tests.length > 0 &&
+        res.tests.every((t) => t.passed);
+      if (mode === "run") runVisiblePassed = visibleClean;
+      if (visibleClean) {
+        setActiveRunMode("submit");
+        const full = await execute(problem.id, code, "submit");
+        autoPromoted = true;
+        res = full;
+      }
     } finally {
       setActiveRunMode(null);
     }
@@ -361,10 +379,30 @@ function WorkbenchInner({
     trackEvent("code_run", {
       pagePath: `/workbench/${problem.id}`,
       problemId: problem.id,
-      metadata: { mode, passed: res.passed, runtime_ms: Math.round(res.runtime_ms) },
+      metadata: {
+        mode,
+        passed: mode === "run" && runVisiblePassed !== null ? runVisiblePassed : res.passed,
+        runtime_ms: Math.round(res.runtime_ms),
+        ...(mode === "run" ? { auto_promoted: autoPromoted } : {}),
+        ...(autoPromoted ? { full_passed: res.passed } : {}),
+      },
     });
-    if (mode === "submit") {
-      if (res.passed) {
+    const gradedFully = mode === "submit" || autoPromoted;
+    if (gradedFully) {
+      if (autoPromoted) {
+        trackEvent("code_run", {
+          pagePath: `/workbench/${problem.id}`,
+          problemId: problem.id,
+          metadata: {
+            mode: "submit",
+            passed: res.passed,
+            runtime_ms: Math.round(res.runtime_ms),
+            auto_promoted: true,
+            trigger: "run",
+          },
+        });
+      }
+      if (res.passed && !res.error) {
         const outcome = onRecordSolve(problem, Math.round(res.runtime_ms), hintsRevealed, expertMode);
         trackEvent("problem_accepted", {
           pagePath: `/workbench/${problem.id}`,
@@ -373,6 +411,7 @@ function WorkbenchInner({
             hints_used: hintsRevealed,
             runtime_ms: Math.round(res.runtime_ms),
             xp_gained: outcome.xpBreakdown.total, first_solve: outcome.xpBreakdown.total > 0,
+            via: autoPromoted ? "run_auto_submit" : "submit",
           },
         });
         playAcceptedChime(progress.soundEnabled);
@@ -451,7 +490,9 @@ function WorkbenchInner({
 
   const predictionQuestion = getPredictionQuestion(problem.id);
   const savedPrediction = progress.predictions?.[problem.id];
+  // Lab #01 stays zero-friction for first-time visitors: no Predict-Before-Run gate.
   const showPredictionCard =
+    problem.id !== "01" &&
     Boolean(predictionQuestion) &&
     !predictionSkipped &&
     !predictionDismissed &&
@@ -642,7 +683,7 @@ function WorkbenchInner({
             type="button"
             disabled={isBusy}
             onClick={() => handleRun("run")}
-            title="Run visible tests (⌘/Ctrl + Enter) — queues automatically if Python is still warming up"
+            title="Run visible tests (⌘/Ctrl + Enter). If they all pass, full grading runs automatically — queues automatically if Python is still warming up"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 disabled:opacity-50 text-slate-100 px-3.5 py-1.5 text-xs font-medium transition"
           >
             {activeRunMode === "run" ? (

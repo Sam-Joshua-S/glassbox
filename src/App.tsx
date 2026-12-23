@@ -31,6 +31,11 @@ const FeedbackWidget = lazy(() =>
 const AuthModal = lazy(() =>
   import("./components/AuthModal").then((m) => ({ default: m.AuthModal }))
 );
+const LegalPage = lazy(() =>
+  import("./pages/LegalPage").then((m) => ({ default: m.LegalPage }))
+);
+import { prewarmPyodideInBackground } from "./worker/usePyodideRunner";
+import type { LegalDoc } from "./pages/LegalPage";
 import { AppLink } from "./components/AppLink";
 import { AuthNavButton, type CloudSyncStatus } from "./components/AuthNavButton";
 import type { AuthModalMode } from "./components/AuthModal";
@@ -65,6 +70,7 @@ type RouteState =
   | { view: "guide" }
   | { view: "profile" }
   | { view: "pricing" }
+  | { view: "legal"; doc: LegalDoc }
   | { view: "workbench"; problemId: string }
   | { view: "notfound"; path: string };
 
@@ -78,6 +84,9 @@ function parseRoute(pathname: string): RouteState {
   if (clean === "/guide") return { view: "guide" };
   if (clean === "/profile") return { view: "profile" };
   if (clean === "/pricing") return { view: "pricing" };
+  if (clean === "/terms") return { view: "legal", doc: "terms" };
+  if (clean === "/privacy") return { view: "legal", doc: "privacy" };
+  if (clean === "/refund") return { view: "legal", doc: "refund" };
   if (clean === "/workbench") return { view: "workbench", problemId: "01" };
   const match = clean.match(/^\/workbench\/([0-9a-zA-Z_-]+)$/);
   if (match) return { view: "workbench", problemId: match[1] };
@@ -128,6 +137,27 @@ function getRouteMeta(route: RouteState): {
       description:
         "Play all 28 interactive interpretability labs free (15 instant as guest across all 7 tracks + 13 with a free account), or join the early-access waitlist for Pro ($15/mo or $99/yr) and the $49 Founding Pass.",
       canonicalPath: "/pricing",
+    };
+  }
+  if (route.view === "legal") {
+    if (route.doc === "terms") {
+      return {
+        title: "Terms of Service — Glassbox",
+        description: "Terms of Service for Glassbox, the in-browser mechanistic interpretability practice platform operated by Sam Joshua S.",
+        canonicalPath: "/terms",
+      };
+    }
+    if (route.doc === "privacy") {
+      return {
+        title: "Privacy Policy — Glassbox",
+        description: "How Glassbox handles optional account data, solve progress, and anonymous product telemetry. No third-party ad trackers and no selling of data.",
+        canonicalPath: "/privacy",
+      };
+    }
+    return {
+      title: "Refund & Cancellation Policy — Glassbox",
+      description: "Glassbox refund policy: 14-day full refunds on Pro and Founding Member purchases, plus subscription cancellation terms.",
+      canonicalPath: "/refund",
     };
   }
   if (route.view === "workbench") {
@@ -267,6 +297,11 @@ export default function App() {
       unsub();
     };
   }, [runCloudSync]);
+
+  // Background Pyodide prewarm after load + idle, so /workbench/01 opens with a warm sandbox.
+  useEffect(() => {
+    prewarmPyodideInBackground();
+  }, []);
 
   useEffect(() => {
     const onPop = () => setRoute(parseRoute(window.location.pathname));
@@ -575,6 +610,7 @@ export default function App() {
             onOpenAuth={openAuth}
           />
         )}
+        {route.view === "legal" && <LegalPage doc={route.doc} onNavigate={navigate} />}
         {route.view === "notfound" && (
           <div className="py-20 max-w-xl mx-auto text-center space-y-5">
             <div className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-surface-1 px-3 py-1 text-xs font-mono text-slate-400">
@@ -628,6 +664,16 @@ export default function App() {
             </AppLink>
             <AppLink href="/pricing" onNavigate={navigate} className="hover:text-slate-300 transition">
               Pricing
+            </AppLink>
+            <span className="text-slate-700" aria-hidden="true">|</span>
+            <AppLink href="/terms" onNavigate={navigate} className="hover:text-slate-300 transition">
+              Terms
+            </AppLink>
+            <AppLink href="/privacy" onNavigate={navigate} className="hover:text-slate-300 transition">
+              Privacy
+            </AppLink>
+            <AppLink href="/refund" onNavigate={navigate} className="hover:text-slate-300 transition">
+              Refund Policy
             </AppLink>
           </div>
         </div>
