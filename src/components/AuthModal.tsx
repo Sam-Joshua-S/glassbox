@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   sendMagicLink,
+  signInWithGitHub,
   signInWithPassword,
   signUpWithPassword,
   type AuthSession,
@@ -27,6 +28,7 @@ export function AuthModal({
   guestXp = 0,
   onClose,
   onAuthenticated,
+  initialError = null,
 }: {
   isOpen: boolean;
   initialMode?: AuthModalMode;
@@ -34,6 +36,8 @@ export function AuthModal({
   guestXp?: number;
   onClose: () => void;
   onAuthenticated?: (session: AuthSession) => void;
+  /** Error returned by an OAuth / email-link callback, shown on open. */
+  initialError?: string | null;
 }) {
   const [mode, setMode] = useState<AuthModalMode>(initialMode);
   const [email, setEmail] = useState("");
@@ -42,14 +46,26 @@ export function AuthModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [githubLoading, setGithubLoading] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
-      setErrorMsg(null);
+      setErrorMsg(initialError);
       setSuccessMsg(null);
+      setGithubLoading(false);
     }
-  }, [isOpen, initialMode]);
+  }, [isOpen, initialMode, initialError]);
+
+  useEffect(() => {
+    // Returning via the browser Back button from GitHub restores this page from
+    // bfcache with the loading state frozen; reset it.
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setGithubLoading(false);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -61,6 +77,19 @@ export function AuthModal({
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const handleGitHub = async () => {
+    if (githubLoading || submitting) return;
+    setGithubLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await signInWithGitHub();
+    if (!res.ok) {
+      setGithubLoading(false);
+      setErrorMsg(res.error);
+    }
+    // On success the browser navigates to GitHub; keep the loading state.
+  };
 
   const switchMode = (next: AuthModalMode) => {
     setMode(next);
@@ -163,6 +192,45 @@ export function AuthModal({
               )}
             </p>
           </div>
+
+          {/* GitHub OAuth */}
+          {!successMsg && (
+            <div className="space-y-3.5">
+              <button
+                type="button"
+                onClick={handleGitHub}
+                disabled={githubLoading || submitting}
+                className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-slate-700 bg-slate-100 hover:bg-white disabled:opacity-60 disabled:cursor-not-allowed text-slate-950 font-semibold px-4 py-2.5 text-sm transition shadow-sm"
+                aria-label="Continue with GitHub"
+              >
+                {githubLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.05 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.84 1.18 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z" />
+                  </svg>
+                )}
+                {githubLoading ? "Redirecting to GitHub…" : "Continue with GitHub"}
+              </button>
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 leading-relaxed"
+                >
+                  {errorMsg}
+                </div>
+              )}
+
+              <div className="flex items-center gap-3" aria-hidden="true">
+                <span className="h-px flex-1 bg-slate-800" />
+                <span className="text-[11px] uppercase tracking-wider text-slate-500">
+                  or continue with email
+                </span>
+                <span className="h-px flex-1 bg-slate-800" />
+              </div>
+            </div>
+          )}
 
           {/* Mode Tabs */}
           <div
@@ -280,18 +348,9 @@ export function AuthModal({
                 </div>
               )}
 
-              {errorMsg && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 leading-relaxed"
-                >
-                  {errorMsg}
-                </div>
-              )}
-
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || githubLoading}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-slate-950 font-semibold px-4 py-2.5 text-sm transition"
               >
                 {submitting ? (

@@ -50,6 +50,7 @@ import {
   type SolveOutcome,
 } from "./lib/progress";
 import {
+  consumePendingAuthError,
   initAuth,
   onAuthStateChange,
   signOut,
@@ -219,6 +220,7 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode | null>(null);
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(null);
 
   const solvedIds = Object.keys(progress.solved);
   const rankInfo = getRankForXp(progress.xp);
@@ -284,8 +286,14 @@ export default function App() {
       }
     });
 
-    void initAuth().then(({ session: initial }) => {
+    void initAuth().then(({ session: initial, callbackError }) => {
       if (!mounted) return;
+      const stashedError = consumePendingAuthError();
+      const pendingError = callbackError ?? stashedError;
+      if (pendingError && !initial) {
+        setAuthCallbackError(pendingError);
+        setAuthModalMode("signin");
+      }
       setSession(initial);
       if (initial) {
         void runCloudSync(initial);
@@ -707,7 +715,11 @@ export default function App() {
             initialMode={authModalMode}
             guestSolvedCount={solvedIds.length}
             guestXp={progress.xp}
-            onClose={() => setAuthModalMode(null)}
+            initialError={authCallbackError}
+            onClose={() => {
+              setAuthModalMode(null);
+              setAuthCallbackError(null);
+            }}
           />
         </Suspense>
       )}
