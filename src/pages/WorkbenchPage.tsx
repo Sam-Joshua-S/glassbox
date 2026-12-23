@@ -41,6 +41,10 @@ import { AppLink } from "../components/AppLink";
 import { AcceptedModal } from "../components/AcceptedModal";
 import { trackEvent } from "../lib/telemetry";
 import { buildSolveShareText, downloadSolveCardSvg } from "../lib/solveShare";
+import { toExpertStarter } from "../lib/expertMode";
+import { extractMetrics, REFERENCE_RUNTIME_MS } from "../lib/benchmark";
+import { getPredictionQuestion } from "../data/predictions";
+import { PredictBeforeRunCard, type PredictionConfidence } from "../components/PredictBeforeRunCard";
 
 function ProGateTracker({ problemId }: { problemId: string }) {
   useEffect(() => {
@@ -52,12 +56,44 @@ function ProGateTracker({ problemId }: { problemId: string }) {
   return null;
 }
 import {
+  dismissExpertSuggestion,
   getDailyChallenge,
   playAcceptedChime,
+  recordPrediction,
+  setExpertMode,
+  shouldSuggestExpertMode,
   type ProgressState,
   type SolveOutcome,
 } from "../lib/progress";
 import type { PlanCheckoutKey } from "../config/billing";
+
+const API_SNIPPETS_BY_ID: Record<string, string[]> = {
+  "01": ["model.unembed(resid_vec)", "model.id_to_token[int(i)]", "np.argsort(-probs)[:top_k]"],
+  "02": ["_, cache = model.run_with_cache(tokens)", 'cache["resid_post", lyr][-1]', "model.token_to_id[target_token]"],
+  "03": ["_, cache = model.run_with_cache(tokens)", 'cache["pattern", lyr]', "pat[h, pos, pos - 1]"],
+  "04": ["_, cache = model.run_with_cache(tokens)", 'cache["result", lyr][-1, h]', "model.W_U[:, tok_id]"],
+  "05": ["_, cache = model.run_with_cache(tokens)", 'cache["pattern", lyr]', "model.to_tokens(tokens)"],
+  "06": ["model.run_with_cache(prompt)", 'model.run_with_hooks(prompt, fwd_hooks=[(("result", lyr), hook)])'],
+  "07": ["model.run_with_cache(clean_tokens)", 'cache["z", lyr]', 'model.run_with_hooks(corrupted, fwd_hooks=[(("z", lyr), hook)])'],
+};
+
+const DEFAULT_API_SNIPPETS = [
+  "_, cache = model.run_with_cache(tokens)",
+  'cache["resid_post", lyr]',
+  'cache["pattern", lyr]',
+  "model.unembed(vec)",
+];
+
+function getWarmupProgress(workerState: string, statusMessage: string): number {
+  if (workerState === "ready" || workerState === "running") return 100;
+  if (workerState === "loading") {
+    const m = statusMessage.toLowerCase();
+    if (m.includes("mounting")) return 88;
+    if (m.includes("numpy")) return 62;
+    return 30;
+  }
+  return 0;
+}
 
 const DRAFT_PREFIX = "glassbox_draft_v1_";
 const QUICKSTART_DISMISSED_KEY = "glassbox_quickstart_dismissed_v1";
@@ -75,6 +111,7 @@ export function WorkbenchPage({
   onToggleSound,
   onOpenCheckout,
   onOpenAuth,
+  onUpdateProgress,
 }: {
   problemId: string;
   progress: ProgressState;
@@ -82,10 +119,11 @@ export function WorkbenchPage({
   onSelectProblem: (id: string) => void;
   onNavigate: (path: string) => void;
   onRecordAttempt: (problemId: string) => void;
-  onRecordSolve: (problem: Problem, runtimeMs: number, hintsUsed: number) => SolveOutcome;
+  onRecordSolve: (problem: Problem, runtimeMs: number, hintsUsed: number, expertSolve?: boolean) => SolveOutcome;
   onToggleSound: () => void;
   onOpenCheckout: (plan: PlanCheckoutKey, problemTitle?: string) => void;
   onOpenAuth?: (mode?: "signin" | "signup") => void;
+  onUpdateProgress?: (next: ProgressState) => void;
 }) {
   const requestedMeta = getProblemById(problemId);
   const requested: Problem | undefined = requestedMeta ? withDetails(requestedMeta) : undefined;
@@ -180,6 +218,7 @@ export function WorkbenchPage({
       onRecordSolve={onRecordSolve}
       onToggleSound={onToggleSound}
       onOpenCheckout={onOpenCheckout}
+      onUpdateProgress={onUpdateProgress}
     />
   );
 }
@@ -194,6 +233,7 @@ function WorkbenchInner({
   onRecordSolve,
   onToggleSound,
   onOpenCheckout,
+  onUpdateProgress,
 }: {
   problem: Problem;
   progress: ProgressState;
@@ -201,18 +241,25 @@ function WorkbenchInner({
   onSelectProblem: (id: string) => void;
   onNavigate: (path: string) => void;
   onRecordAttempt: (problemId: string) => void;
-  onRecordSolve: (problem: Problem, runtimeMs: number, hintsUsed: number) => SolveOutcome;
+  onRecordSolve: (problem: Problem, runtimeMs: number, hintsUsed: number, expertSolve?: boolean) => SolveOutcome;
   onToggleSound: () => void;
   onOpenCheckout: (plan: PlanCheckoutKey, problemTitle?: string) => void;
+  onUpdateProgress?: (next: ProgressState) => void;
 }) {
   const solvedIds = Object.keys(progress.solved);
   const isSolved = solvedIds.includes(problem.id);
   const daily = getDailyChallenge();
   const isDailyToday = daily.problem.id === problem.id;
 
+  const expertMode = progress.expertMode === true;
+  const normalStarter = problem.starterCode ?? "";
+  const expertStarter = toExpertStarter(normalStarter);
+  const activeStarter = expertMode ? expertStarter : normalStarter;
+
   const [code, setCode] = useState<string>(() => {
     const saved = localStorage.getItem(DRAFT_PREFIX + problem.id);
-    return saved ?? problem.starterCode ?? "";
+    if (saved !== null && saved !== normalStarter && saved !== expertStarter) return saved;
+    return progress.expertMode ? expertStarter : normalStarter;
   });
   const [hintsRevealed, setHintsRevealed] = useState(0);
   const [showRef, setShowRef] = useState(false);
@@ -220,6 +267,7 @@ function WorkbenchInner({
   const [activeRunMode, setActiveRunMode] = useState<"run" | "submit" | null>(null);
   const [bottomTab, setBottomTab] = useState<BottomTab>("tests");
   const [copiedCard, setCopiedCard] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [quickstartDismissed, setQuickstartDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(QUICKSTART_DISMISSED_KEY) === "1";
@@ -227,6 +275,10 @@ function WorkbenchInner({
       return false;
     }
   });
+  const [expertHintsUnlocked, setExpertHintsUnlocked] = useState(false);
+  const [predictionSkipped, setPredictionSkipped] = useState(false);
+  const [predictionDismissed, setPredictionDismissed] = useState(false);
+  const [runCount, setRunCount] = useState(0);
   const [acceptedOutcome, setAcceptedOutcome] = useState<{
     outcome: SolveOutcome;
     runtimeMs: number;
@@ -240,8 +292,14 @@ function WorkbenchInner({
 
   useEffect(() => {
     const saved = localStorage.getItem(DRAFT_PREFIX + problem.id);
-    setCode(saved ?? problem.starterCode ?? "");
+    setCode(
+      saved !== null && saved !== normalStarter && saved !== expertStarter ? saved : activeStarter
+    );
     setResult(null);
+    setRunCount(0);
+    setPredictionSkipped(false);
+    setPredictionDismissed(false);
+    setExpertHintsUnlocked(false);
     setHintsRevealed(0);
     setShowRef(false);
     setBottomTab("tests");
@@ -299,6 +357,7 @@ function WorkbenchInner({
       setActiveRunMode(null);
     }
     setResult(res);
+    setRunCount((c) => c + 1);
     trackEvent("code_run", {
       pagePath: `/workbench/${problem.id}`,
       problemId: problem.id,
@@ -306,7 +365,7 @@ function WorkbenchInner({
     });
     if (mode === "submit") {
       if (res.passed) {
-        const outcome = onRecordSolve(problem, Math.round(res.runtime_ms), hintsRevealed);
+        const outcome = onRecordSolve(problem, Math.round(res.runtime_ms), hintsRevealed, expertMode);
         trackEvent("problem_accepted", {
           pagePath: `/workbench/${problem.id}`,
           problemId: problem.id,
@@ -325,7 +384,7 @@ function WorkbenchInner({
   };
 
   const handleReset = () => {
-    const starter = problem.starterCode ?? "";
+    const starter = activeStarter;
     setCode(starter);
     localStorage.removeItem(DRAFT_PREFIX + problem.id);
   };
@@ -346,6 +405,7 @@ function WorkbenchInner({
       runtimeMs: shareRuntimeMs,
       unaided: shareUnaided,
       hintsUsed: shareHintsUsed,
+      expertSolve: Boolean(solvedRecord?.expertSolve),
     });
     try {
       await navigator.clipboard.writeText(cardText);
@@ -362,14 +422,70 @@ function WorkbenchInner({
       runtimeMs: shareRuntimeMs,
       unaided: shareUnaided,
       hintsUsed: shareHintsUsed,
+      expertSolve: Boolean(solvedRecord?.expertSolve),
     });
   };
 
   const isBusy = activeRunMode !== null;
-  const isCodeEdited = code.trim() !== (problem.starterCode ?? "").trim();
+  const isCodeEdited =
+    code.trim() !== normalStarter.trim() && code.trim() !== expertStarter.trim();
+
+  const canUpdateProgress = Boolean(onUpdateProgress);
+  const handleToggleExpert = () => {
+    if (!onUpdateProgress) return;
+    const nextEnabled = !expertMode;
+    onUpdateProgress(setExpertMode(progress, nextEnabled));
+    const untouched =
+      code.trim() === normalStarter.trim() || code.trim() === expertStarter.trim() || code.trim() === "";
+    if (untouched) {
+      setCode(nextEnabled ? expertStarter : normalStarter);
+      localStorage.removeItem(DRAFT_PREFIX + problem.id);
+    }
+    if (!nextEnabled) setExpertHintsUnlocked(false);
+    trackEvent("expert_mode_toggle", {
+      pagePath: `/workbench/${problem.id}`,
+      problemId: problem.id,
+      metadata: { enabled: nextEnabled },
+    });
+  };
+
+  const predictionQuestion = getPredictionQuestion(problem.id);
+  const savedPrediction = progress.predictions?.[problem.id];
+  const showPredictionCard =
+    Boolean(predictionQuestion) &&
+    !predictionSkipped &&
+    !predictionDismissed &&
+    (Boolean(savedPrediction) ? runCount > 0 : runCount === 0);
+
+  const handlePredictionAnswer = (chosenIndex: number, confidence: PredictionConfidence) => {
+    if (!predictionQuestion || !onUpdateProgress) return;
+    const correct = chosenIndex === predictionQuestion.correctIndex;
+    onUpdateProgress(recordPrediction(progress, problem.id, { correct, confidence, chosenIndex }));
+    trackEvent("prediction_answered", {
+      pagePath: `/workbench/${problem.id}`,
+      problemId: problem.id,
+      metadata: { correct, confidence },
+    });
+  };
+
+  const suggestExpert = shouldSuggestExpertMode(progress) && canUpdateProgress;
+  const hintsCollapsed = expertMode && !expertHintsUnlocked && hintsRevealed === 0;
   const visiblePassed = Boolean(result?.passed);
   const lineCount = Math.max(12, code.split("\n").length);
   const ladder = problem.hintLadder ?? [];
+  const warmupPct = getWarmupProgress(workerState, statusMessage);
+  const apiSnippets = API_SNIPPETS_BY_ID[problem.id] ?? DEFAULT_API_SNIPPETS;
+  const isStarterStubError = Boolean(result && !result.passed && result.error?.includes("NotImplementedError"));
+
+  const handleCopySnippet = async (snippet: string) => {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedSnippet(snippet);
+      setTimeout(() => setCopiedSnippet((cur) => (cur === snippet ? null : cur)), 1600);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
 
   return (
     <div className="py-4 space-y-4">
@@ -447,10 +563,45 @@ function WorkbenchInner({
               }`}
             />
             <span className="truncate max-w-[210px]">{statusMessage}</span>
+            {workerState === "loading" && (
+              <span
+                aria-hidden="true"
+                className="hidden sm:inline-block w-14 h-1.5 rounded-full bg-slate-800 overflow-hidden"
+              >
+                <span
+                  className="block h-full bg-amber-400 transition-all duration-500"
+                  style={{ width: `${warmupPct}%` }}
+                />
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canUpdateProgress && (
+            <button
+              type="button"
+              onClick={handleToggleExpert}
+              aria-pressed={expertMode}
+              title={
+                expertMode
+                  ? "Expert Mode on: signature-only starter, hints collapsed. Click to turn off."
+                  : "Expert Mode: strip step comments, collapse hints, hide editorial loading"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-mono transition ${
+                expertMode
+                  ? "border-violet-400/60 bg-violet-500/20 text-violet-200"
+                  : "border-slate-700 bg-surface-0 text-slate-300 hover:border-violet-400/40 hover:text-violet-200"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${expertMode ? "bg-violet-300" : "bg-slate-500"}`}
+              />
+              Expert Mode{expertMode ? ": On" : ""}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleSound}
@@ -529,6 +680,40 @@ function WorkbenchInner({
           </button>
         </div>
       </div>
+
+      {/* v2.1 Expert Mode suggestion after 3+ unaided solves (never forced) */}
+      {suggestExpert && onUpdateProgress && (
+        <div className="rounded-xl border border-violet-500/30 bg-violet-500/[0.06] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-300">
+            <strong className="text-violet-300 font-mono">EXPERT MODE:</strong> You have solved 3+ labs unaided. Want less scaffolding? Expert Mode gives you signature-only starter code and keeps hints collapsed.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateProgress(setExpertMode(progress, true));
+                const untouched =
+                  code.trim() === normalStarter.trim() || code.trim() === expertStarter.trim();
+                if (untouched) {
+                  setCode(expertStarter);
+                  localStorage.removeItem(DRAFT_PREFIX + problem.id);
+                }
+              }}
+              className="rounded-md border border-violet-400/50 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 px-2.5 py-1 font-medium transition"
+            >
+              Try Expert Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateProgress(dismissExpertSuggestion(progress))}
+              aria-label="Dismiss Expert Mode suggestion"
+              className="rounded p-1 text-slate-400 hover:bg-surface-2 hover:text-slate-100 transition"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 60-Second First-Win Quick-Start Strip (first-time visitors only) */}
       {solvedIds.length === 0 && !quickstartDismissed && (
@@ -651,7 +836,22 @@ function WorkbenchInner({
           </div>
 
           {/* 3-Tier Progressive Hint Ladder */}
-          {ladder.length > 0 && (
+          {ladder.length > 0 && hintsCollapsed && (
+            <div className="rounded-xl border border-slate-800 bg-surface-1 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-300">
+                <Lightbulb className="h-3.5 w-3.5 text-slate-500" />
+                Hints collapsed in Expert Mode
+              </span>
+              <button
+                type="button"
+                onClick={() => setExpertHintsUnlocked(true)}
+                className="rounded-md border border-slate-700 bg-surface-0 hover:bg-surface-2 px-2.5 py-1 text-xs font-mono text-amber-300 transition"
+              >
+                I&apos;m stuck — show hints
+              </button>
+            </div>
+          )}
+          {ladder.length > 0 && !hintsCollapsed && (
             <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
               <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-800/80">
                 <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-200">
@@ -735,14 +935,16 @@ function WorkbenchInner({
                   <pre className="text-xs text-slate-200 overflow-x-auto leading-relaxed">
                     {problem.referenceSolution}
                   </pre>
-                  <button
-                    type="button"
-                    onClick={handleLoadRef}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 px-3 py-1.5 text-xs font-medium transition"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Load Editorial into Editor
-                  </button>
+                  {!expertMode && (
+                    <button
+                      type="button"
+                      onClick={handleLoadRef}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 px-3 py-1.5 text-xs font-medium transition"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Load Editorial into Editor
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -750,7 +952,7 @@ function WorkbenchInner({
         </div>
 
         {/* Right: Code Editor + Bottom Tabs */}
-        <div className="order-first lg:order-none lg:col-span-7 space-y-4">
+        <div className="lg:col-span-7 space-y-4">
           <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2 bg-surface-2/60 text-xs">
               <div className="flex items-center gap-2 font-mono text-slate-300">
@@ -767,6 +969,29 @@ function WorkbenchInner({
                 <RotateCcw className="h-3 w-3" />
                 Reset Starter
               </button>
+            </div>
+
+            {/* Interactive API Quick-Reference pills */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 px-3.5 py-1.5 bg-surface-0/70 text-[11px]">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500 mr-1">
+                API:
+              </span>
+              {apiSnippets.map((snippet) => (
+                <button
+                  key={snippet}
+                  type="button"
+                  onClick={() => handleCopySnippet(snippet)}
+                  title="Click to copy snippet"
+                  className="inline-flex items-center gap-1 rounded border border-slate-800 bg-surface-1 hover:border-emerald-500/40 hover:text-emerald-300 px-2 py-0.5 font-mono text-[11px] text-slate-300 transition"
+                >
+                  <span>{snippet}</span>
+                  {copiedSnippet === snippet ? (
+                    <Check className="h-2.5 w-2.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <Copy className="h-2.5 w-2.5 text-slate-500 shrink-0" />
+                  )}
+                </button>
+              ))}
             </div>
 
             <div className="flex bg-[#0b0e14] min-h-[290px]">
@@ -790,6 +1015,25 @@ function WorkbenchInner({
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-surface-1 overflow-hidden">
+            {showPredictionCard && predictionQuestion && (
+              <PredictBeforeRunCard
+                question={predictionQuestion}
+                saved={savedPrediction}
+                observed={
+                  result
+                    ? {
+                        passed: result.passed,
+                        summary:
+                          result.tests[0]?.message ??
+                          (result.error ? "execution stopped with an error" : "no test output"),
+                      }
+                    : null
+                }
+                onAnswer={handlePredictionAnswer}
+                onSkip={() => setPredictionSkipped(true)}
+                onDismiss={() => setPredictionDismissed(true)}
+              />
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 bg-surface-2/60">
               <div className="flex flex-wrap items-center gap-1 text-xs">
                 {(
@@ -807,13 +1051,22 @@ function WorkbenchInner({
                     key={t.id}
                     type="button"
                     onClick={() => setBottomTab(t.id)}
-                    className={`px-3 py-1.5 rounded-md font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium transition ${
                       bottomTab === t.id
                         ? "bg-slate-800 text-slate-100"
                         : "text-slate-400 hover:text-slate-200"
                     }`}
                   >
                     {t.label}
+                    {((t.id === "graph" && result?.telemetry?.attributionGraph) ||
+                      (t.id === "attention" && result?.telemetry?.attention) ||
+                      (t.id === "lens" && result?.telemetry?.logitLens?.length) ||
+                      (t.id === "attribution" && result?.telemetry?.attribution)) && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                      />
+                    )}
                   </button>
                 ))}
               </div>
@@ -856,7 +1109,7 @@ function WorkbenchInner({
                         ⌘↵
                       </kbd>
                     </button>
-                    {ladder.length > 0 && hintsRevealed === 0 && (
+                    {ladder.length > 0 && hintsRevealed === 0 && !hintsCollapsed && (
                       <button
                         type="button"
                         onClick={() => {
@@ -881,12 +1134,16 @@ function WorkbenchInner({
                     className={`rounded-lg border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium ${
                       result.passed
                         ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : isStarterStubError
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
                         : "border-rose-500/40 bg-rose-500/10 text-rose-300"
                     }`}
                   >
                     <span className="inline-flex items-center gap-2">
                       {result.passed ? (
                         <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      ) : isStarterStubError ? (
+                        <Eye className="h-4 w-4 shrink-0 text-amber-300" />
                       ) : (
                         <XCircle className="h-4 w-4 shrink-0" />
                       )}
@@ -894,6 +1151,10 @@ function WorkbenchInner({
                         ? result.mode === "submit"
                           ? "Accepted — All visible & hidden causal tests passed!"
                           : "Visible tests passed! Submit now to verify hidden tests & earn XP."
+                        : isStarterStubError
+                        ? result.telemetry
+                          ? "Starter stub reached — live model tensors are loaded! Explore the visualizers below or replace raise NotImplementedError."
+                          : "Starter stub reached — replace raise NotImplementedError in solution.py to run tests."
                         : "Failed — inspect test feedback or traceback below."}
                     </span>
                     <div className="flex items-center gap-2">
@@ -911,6 +1172,79 @@ function WorkbenchInner({
                       <span className="font-mono">{result.mode.toUpperCase()}</span>
                     </div>
                   </div>
+
+                  {isStarterStubError && result.telemetry && (
+                    <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-300">
+                        Live <span className="font-mono text-emerald-300">{problem.modelCard?.name ?? "MicroTransformer"}</span> tensors ready:
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {result.telemetry.attention && (
+                          <button
+                            type="button"
+                            onClick={() => setBottomTab("attention")}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 px-2.5 py-1 font-medium transition"
+                          >
+                            <Eye className="h-3 w-3" />
+                            Inspect Attention Heatmap
+                          </button>
+                        )}
+                        {result.telemetry.logitLens && result.telemetry.logitLens.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setBottomTab("lens")}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 px-2.5 py-1 font-medium transition"
+                          >
+                            Inspect Logit Lens
+                          </button>
+                        )}
+                        {ladder.length > 0 && hintsRevealed === 0 && !hintsCollapsed && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHintsRevealed(1);
+                              trackEvent("hint_used", {
+                                pagePath: `/workbench/${problem.id}`,
+                                problemId: problem.id,
+                                metadata: { tier: 1, source: "starter_stub_banner" },
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 px-2.5 py-1 font-medium transition"
+                          >
+                            <Lightbulb className="h-3 w-3" />
+                            Reveal Tier 1 Hint
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {result.passed && (
+                    <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] px-3.5 py-2.5 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                        Yours vs. Reference Benchmark
+                      </span>
+                      <span className="font-mono text-slate-300">
+                        Yours <span className="text-slate-100 font-semibold">{result.runtime_ms.toFixed(1)} ms</span>
+                        {REFERENCE_RUNTIME_MS[problem.id] !== undefined && (
+                          <>
+                            {" "}· Reference target{" "}
+                            <span className="text-sky-300 font-semibold">
+                              {REFERENCE_RUNTIME_MS[problem.id].toFixed(1)} ms
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      {extractMetrics(result).map((m) => (
+                        <span key={m.label} className="font-mono text-slate-300">
+                          {m.label} <span className="text-emerald-300 font-semibold">{m.value}</span>
+                        </span>
+                      ))}
+                      {expertMode && (
+                        <span className="font-mono text-violet-300">Expert Mode</span>
+                      )}
+                    </div>
+                  )}
 
                   {result.passed && (
                     <div className="rounded-lg border border-slate-800 bg-surface-0/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">

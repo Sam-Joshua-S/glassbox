@@ -18,6 +18,10 @@ import {
 import { FREE_PLAYABLE_PROBLEMS, PROBLEMS, type Track } from "../data/problems";
 import {
   computeAchievements,
+  computeCalibration,
+  countExpertSolves,
+  countUnaidedSolves,
+  setExpertMode,
   exportProgressJson,
   getLast28DaysCalendar,
   getRankForXp,
@@ -113,6 +117,13 @@ export function ProfilePage({
     }
   };
 
+  const unaidedSolves = countUnaidedSolves(progress);
+  const expertSolves = countExpertSolves(progress);
+  const calibration = computeCalibration(progress);
+  const toggleExpertMode = () => {
+    onUpdateProgress(setExpertMode(progress, !progress.expertMode));
+  };
+
   const toggleSound = () => {
     const next = { ...progress, soundEnabled: !progress.soundEnabled };
     onUpdateProgress(next);
@@ -203,6 +214,19 @@ export function ProfilePage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleExpertMode}
+            aria-pressed={Boolean(progress.expertMode)}
+            title="Expert Mode fades scaffolding: signature-only starter code, collapsed hints, no editorial loading"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-mono transition ${
+              progress.expertMode
+                ? "border-violet-400/60 bg-violet-500/20 text-violet-200"
+                : "border-slate-800 bg-surface-1 hover:bg-surface-2 text-slate-300"
+            }`}
+          >
+            Expert Mode: {progress.expertMode ? "On" : "Off"}
+          </button>
           <button
             type="button"
             onClick={toggleSound}
@@ -341,6 +365,45 @@ export function ProfilePage({
           </AppLink>
         </div>
       </div>
+
+      {/* v2.1 Mastery Signals: unaided, expert-mode, calibration */}
+      <section className="rounded-2xl border border-slate-800 bg-surface-1 p-5 space-y-3">
+        <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+          <span>MASTERY SIGNALS</span>
+          <span>{progress.expertMode ? "EXPERT MODE ON" : "GUIDED MODE"}</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-slate-800 bg-surface-0 p-4">
+            <div className="text-[11px] font-mono text-slate-400">UNAIDED SOLVES</div>
+            <div className="text-2xl font-bold font-mono text-emerald-300">{unaidedSolves}</div>
+            <div className="text-[11px] text-slate-500">Passed with zero hints revealed</div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-surface-0 p-4">
+            <div className="text-[11px] font-mono text-slate-400">EXPERT-MODE SOLVES</div>
+            <div className="text-2xl font-bold font-mono text-violet-300">{expertSolves}</div>
+            <div className="text-[11px] text-slate-500">Passed with faded scaffolding</div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-surface-0 p-4">
+            <div className="text-[11px] font-mono text-slate-400">CALIBRATION SCORE</div>
+            <div className="text-2xl font-bold font-mono text-sky-300">
+              {calibration.highConfidenceAccuracyPct !== null
+                ? `${calibration.highConfidenceAccuracyPct}%`
+                : calibration.accuracyPct !== null
+                ? `${calibration.accuracyPct}%`
+                : "—"}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              {calibration.logged === 0
+                ? "Answer a Predict Before Running card in any flagship lab"
+                : `${calibration.logged} prediction${calibration.logged === 1 ? "" : "s"} logged · ${calibration.correct} correct${
+                    calibration.highConfidenceLogged > 0
+                      ? ` · high-confidence accuracy (${calibration.highConfidenceCorrect}/${calibration.highConfidenceLogged})`
+                      : " · overall accuracy"
+                  }`}
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* 28-Day Activity Heatmap & Track Mastery */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

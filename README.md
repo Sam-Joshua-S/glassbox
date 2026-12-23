@@ -25,6 +25,18 @@ Glassbox is a LeetCode-style browser workbench for learning mechanistic interpre
 
 - **Access model**: 15 challenges are playable instantly as a guest (at least 1 in every track: #01–#07, #10, #14, #17–#20, #21, #25). The 13 advanced challenges (#08, #09, #11–#13, #15, #16, #22–#24, #26–#28) unlock for free by signing in with email; progress syncs to the cloud for signed-in users and guest progress is kept in `localStorage`.
 
+## Companion Notebooks
+
+Prefer notebooks? [`notebooks/`](notebooks/) has 5 self-contained, runnable NumPy notebooks for flagship labs. Each opens with a link to its graded browser lab:
+
+| Notebook | Graded browser lab |
+| --- | --- |
+| [`01_decode_residual_stream.ipynb`](notebooks/01_decode_residual_stream.ipynb) | [Lab #01 · Decode the Residual Stream](https://glassbox-psi.vercel.app/workbench/01) |
+| [`05_induction_heads.ipynb`](notebooks/05_induction_heads.ipynb) | [Lab #05 · Find the Induction Head](https://glassbox-psi.vercel.app/workbench/05) |
+| [`07_activation_patching_ioi.ipynb`](notebooks/07_activation_patching_ioi.ipynb) | [Lab #07 · Activation Patching (IOI Micro)](https://glassbox-psi.vercel.app/workbench/07) |
+| [`19_attribution_graph_pruning.ipynb`](notebooks/19_attribution_graph_pruning.ipynb) | [Lab #19 · Attribution Graph Pruning & Faithfulness](https://glassbox-psi.vercel.app/workbench/19) |
+| [`27_unfaithful_cot_audit.ipynb`](notebooks/27_unfaithful_cot_audit.ipynb) | [Lab #27 · Unfaithful Chain-of-Thought Audit](https://glassbox-psi.vercel.app/workbench/27) |
+
 ## Interactive visualizers
 
 The workbench renders telemetry from each run in tabs below the editor:

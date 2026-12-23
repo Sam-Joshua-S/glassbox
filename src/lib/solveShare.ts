@@ -5,6 +5,7 @@ export interface SolveShareParams {
   runtimeMs: number;
   unaided: boolean;
   hintsUsed?: number;
+  expertSolve?: boolean;
 }
 
 export function formatRuntimeMs(runtimeMs: number): string {
@@ -17,8 +18,11 @@ export function buildSolveShareText({
   runtimeMs,
   unaided,
   hintsUsed = 0,
+  expertSolve = false,
 }: SolveShareParams): string {
-  const modeTag = unaided
+  const modeTag = expertSolve
+    ? "Expert Mode"
+    : unaided
     ? "unaided"
     : `${hintsUsed} hint${hintsUsed === 1 ? "" : "s"}`;
   return `Solved Glassbox #${problem.id} — ${problem.title} (${formatRuntimeMs(runtimeMs)}, ${modeTag}) · https://glassbox-psi.vercel.app/workbench/${problem.id}`;
@@ -38,9 +42,12 @@ export function buildSolveCardSvg({
   runtimeMs,
   unaided,
   hintsUsed = 0,
+  expertSolve = false,
 }: SolveShareParams): string {
   const rt = formatRuntimeMs(runtimeMs);
-  const statusLabel = unaided
+  const statusLabel = expertSolve
+    ? "EXPERT MODE SOLVE"
+    : unaided
     ? "UNAIDED SOLVE"
     : `SOLVED · ${hintsUsed} HINT${hintsUsed === 1 ? "" : "S"}`;
   const titleText =

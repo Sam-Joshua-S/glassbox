@@ -9,6 +9,8 @@ export interface SolvedRecord {
   hintsUsed: number;
   firstTry: boolean;
   xpEarned: number;
+  /** True when the lab was passed while Expert Mode (faded scaffolding) was on. */
+  expertSolve?: boolean;
 }
 
 export interface ProgressState {
@@ -25,6 +27,21 @@ export interface ProgressState {
   freezeAwardedAtStreak3: boolean;
   dailyCompletedDates: string[]; // YYYY-MM-DD (UTC)
   soundEnabled: boolean;
+  /** v2.1 Expert Mode: faded scaffolding (signature-only starter, hints collapsed). */
+  expertMode: boolean;
+  /** v2.1 user dismissed the "try Expert Mode" suggestion banner. */
+  expertSuggestionDismissed: boolean;
+  /** v2.1 Predict-Before-Run answers keyed by problem id. */
+  predictions: Record<string, PredictionRecord>;
+}
+
+export type PredictionConfidence = "low" | "medium" | "high";
+
+export interface PredictionRecord {
+  correct: boolean;
+  confidence: PredictionConfidence;
+  chosenIndex: number;
+  answeredAt: string; // ISO timestamp
 }
 
 export interface RankTier {
@@ -169,6 +186,9 @@ export function createInitialProgress(): ProgressState {
     freezeAwardedAtStreak3: false,
     dailyCompletedDates: [],
     soundEnabled: true,
+    expertMode: false,
+    expertSuggestionDismissed: false,
+    predictions: {},
   };
 }
 
@@ -214,6 +234,10 @@ export function loadProgress(): ProgressState {
         activeDates: Array.isArray(parsed.activeDates) ? parsed.activeDates : [],
         frozenDates: Array.isArray(parsed.frozenDates) ? parsed.frozenDates : [],
         dailyCompletedDates: Array.isArray(parsed.dailyCompletedDates) ? parsed.dailyCompletedDates : [],
+        expertMode: parsed.expertMode === true,
+        expertSuggestionDismissed: parsed.expertSuggestionDismissed === true,
+        predictions:
+          parsed.predictions && typeof parsed.predictions === "object" ? parsed.predictions : {},
       };
       const reconciled = reconcileStreak(merged);
       saveProgress(reconciled);
@@ -358,6 +382,7 @@ export function recordSolve(
     problem: ProblemIndexEntry;
     runtimeMs: number;
     hintsUsed: number;
+    expertSolve?: boolean;
     now?: Date;
   }
 ): SolveOutcome {
@@ -424,6 +449,8 @@ export function recordSolve(
             : input.runtimeMs,
         hintsUsed: Math.min(existingRecord.hintsUsed, input.hintsUsed),
         xpEarned: existingRecord.xpEarned + totalXpGained,
+        // Once a lab is solved in Expert Mode, keep that proof on the record.
+        ...(existingRecord.expertSolve || input.expertSolve ? { expertSolve: true } : {}),
       }
     : {
         solvedAt: now.toISOString(),
@@ -431,6 +458,7 @@ export function recordSolve(
         hintsUsed: input.hintsUsed,
         firstTry,
         xpEarned: totalXpGained,
+        ...(input.expertSolve ? { expertSolve: true } : {}),
       };
 
   const nextState: ProgressState = {
@@ -538,6 +566,98 @@ export function importProgressJson(raw: string): { ok: true; state: ProgressStat
   } catch {
     return { ok: false, error: "Could not parse JSON. Check the file contents and try again." };
   }
+}
+
+// ---------------------------------------------------------------------------
+// v2.1: Expert Mode + Predict-Before-Run calibration helpers
+// ---------------------------------------------------------------------------
+
+export const EXPERT_SUGGESTION_UNAIDED_THRESHOLD = 3;
+
+/** Labs passed with zero hints revealed ("unaided" solves). */
+export function countUnaidedSolves(state: ProgressState): number {
+  return Object.values(state.solved).filter((r) => (r.hintsUsed ?? 0) === 0).length;
+}
+
+/** Labs passed while Expert Mode was enabled. */
+export function countExpertSolves(state: ProgressState): number {
+  return Object.values(state.solved).filter((r) => r.expertSolve === true).length;
+}
+
+/** Suggest Expert Mode (never force) once the learner has 3+ unaided solves. */
+export function shouldSuggestExpertMode(state: ProgressState): boolean {
+  return (
+    !state.expertMode &&
+    !state.expertSuggestionDismissed &&
+    countUnaidedSolves(state) >= EXPERT_SUGGESTION_UNAIDED_THRESHOLD
+  );
+}
+
+export function setExpertMode(state: ProgressState, enabled: boolean): ProgressState {
+  const next: ProgressState = { ...state, expertMode: enabled };
+  saveProgress(next);
+  return next;
+}
+
+export function dismissExpertSuggestion(state: ProgressState): ProgressState {
+  const next: ProgressState = { ...state, expertSuggestionDismissed: true };
+  saveProgress(next);
+  return next;
+}
+
+/** Record the first prediction per lab (later re-answers do not overwrite calibration). */
+export function recordPrediction(
+  state: ProgressState,
+  problemId: string,
+  record: { correct: boolean; confidence: PredictionConfidence; chosenIndex: number }
+): ProgressState {
+  if (state.predictions?.[problemId]) return state;
+  const next: ProgressState = {
+    ...state,
+    predictions: {
+      ...(state.predictions ?? {}),
+      [problemId]: { ...record, answeredAt: new Date().toISOString() },
+    },
+  };
+  saveProgress(next);
+  return next;
+}
+
+export interface CalibrationSummary {
+  logged: number;
+  correct: number;
+  accuracyPct: number | null;
+  highConfidenceLogged: number;
+  highConfidenceCorrect: number;
+  highConfidenceAccuracyPct: number | null;
+  /** Mean squared error between confidence probability and outcome (lower is better). */
+  brierScore: number | null;
+}
+
+const CONFIDENCE_PROB: Record<PredictionConfidence, number> = { low: 0.4, medium: 0.7, high: 0.9 };
+
+export function computeCalibration(state: ProgressState): CalibrationSummary {
+  const records = Object.values(state.predictions ?? {});
+  const logged = records.length;
+  const correct = records.filter((r) => r.correct).length;
+  const high = records.filter((r) => r.confidence === "high");
+  const highCorrect = high.filter((r) => r.correct).length;
+  const brier =
+    logged === 0
+      ? null
+      : records.reduce((sum, r) => {
+          const p = CONFIDENCE_PROB[r.confidence] ?? 0.5;
+          return sum + (p - (r.correct ? 1 : 0)) ** 2;
+        }, 0) / logged;
+  return {
+    logged,
+    correct,
+    accuracyPct: logged ? Math.round((correct / logged) * 100) : null,
+    highConfidenceLogged: high.length,
+    highConfidenceCorrect: highCorrect,
+    highConfidenceAccuracyPct: high.length ? Math.round((highCorrect / high.length) * 100) : null,
+    brierScore: brier === null ? null : Math.round(brier * 1000) / 1000,
+  };
 }
 
 export function playAcceptedChime(enabled: boolean): void {

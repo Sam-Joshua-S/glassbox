@@ -9,6 +9,7 @@ import {
 import { AppLink } from "../components/AppLink";
 import { DailyChallengeBanner } from "../components/DailyChallengeBanner";
 import type { ProgressState } from "../lib/progress";
+import { getWeeklyChallenge } from "../lib/weeklyChallenge";
 import type { PlanCheckoutKey } from "../config/billing";
 
 const TRACKS: ("All" | Track)[] = ["All", "Foundations", "Circuits", "Features", "Safety", "Tracing", "Auditing", "Frontier"];
@@ -79,6 +80,36 @@ export function ProblemsPage({
       </div>
 
       <DailyChallengeBanner progress={progress} onNavigate={onNavigate} compact />
+
+      {/* v2.1 Weekly Challenge spotlight (deterministic by ISO week) */}
+      {(() => {
+        const weekly = getWeeklyChallenge();
+        const weeklySolved = solvedIds.includes(weekly.problem.id);
+        return (
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/[0.05] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                Weekly Challenge · {weekly.label}
+              </div>
+              <div className="text-sm font-semibold text-slate-100">
+                #{weekly.problem.id} {weekly.problem.title}
+                {weeklySolved && <span className="ml-2 font-mono text-xs text-emerald-400">✓ Solved</span>}
+              </div>
+              <p className="text-xs text-slate-400">
+                {weekly.problem.track} · {weekly.problem.difficulty} · {weekly.problem.concept}. Rotates every Monday (ISO week) across flagship labs.
+              </p>
+            </div>
+            <AppLink
+              href={`/workbench/${weekly.problem.id}`}
+              onNavigate={onNavigate}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold px-4 py-2 text-xs transition"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Attempt Weekly Challenge
+            </AppLink>
+          </div>
+        );
+      })()}
 
       {/* Filters */}
       <div className="rounded-xl border border-slate-800 bg-surface-1 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">

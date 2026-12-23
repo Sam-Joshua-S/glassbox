@@ -8,7 +8,9 @@ export type TelemetryEventName =
   | "hint_used"
   | "pro_gate_hit"
   | "signup_submit"
-  | "feedback_submit";
+  | "feedback_submit"
+  | "expert_mode_toggle"
+  | "prediction_answered";
 
 const SESSION_KEY = "glassbox_session_v1";
 

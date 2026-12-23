@@ -90,6 +90,7 @@ function mergeSolvedRecord(a: SolvedRecord, b: SolvedRecord): SolvedRecord {
     hintsUsed: Math.min(a.hintsUsed, b.hintsUsed),
     firstTry: a.firstTry || b.firstTry,
     xpEarned: Math.max(a.xpEarned, b.xpEarned),
+    ...(a.expertSolve || b.expertSolve ? { expertSolve: true } : {}),
   };
 }
 
@@ -197,6 +198,11 @@ export function mergeProgressStates(
     dailyCompletedDates,
     // Keep this device's sound preference
     soundEnabled: local.soundEnabled,
+    // v2.1: keep this device's Expert Mode preference; dismissed suggestion stays dismissed
+    expertMode: local.expertMode === true,
+    expertSuggestionDismissed:
+      local.expertSuggestionDismissed === true || remote.expertSuggestionDismissed === true,
+    predictions: { ...(remote.predictions ?? {}), ...(local.predictions ?? {}) },
   };
 
   return reconcileStreak(combined, now);

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Sparkles, ShieldCheck } from "lucide-react";
+import { Check, Copy, Sparkles, ShieldCheck } from "lucide-react";
 import { AppLink } from "../components/AppLink";
 import type { PlanCheckoutKey } from "../config/billing";
 
@@ -15,6 +15,30 @@ export function PricingPage({
   onOpenAuth?: (mode?: "signin" | "signup") => void;
 }) {
   const [annual, setAnnual] = useState(true);
+  const [copiedManagerEmail, setCopiedManagerEmail] = useState(false);
+
+  const managerEmail = `Subject: Request: Glassbox Pro for interpretability practice
+
+Hi [Manager name],
+
+I'd like to request Glassbox Pro (early-access pricing: $15/month or $99/year) as a learning & development expense.
+
+Glassbox (https://glassbox-psi.vercel.app) is a hands-on practice platform with 28 graded, in-browser mechanistic interpretability and model-auditing labs across 7 tracks, from residual-stream decoding and induction heads to activation patching, sparse autoencoders, attribution-graph pruning, and unfaithful chain-of-thought audits. Its Production Bridge maps each lab to the real tools our team would use (TransformerLens, SAELens, nnsight, circuit-tracer) with job playbooks for interpretability and safety work.
+
+It runs entirely in the browser with no GPU setup, so I can practice on real workflows without infrastructure cost. Happy to share my solved labs and notes after a few weeks.
+
+Thanks,
+[Your name]`;
+
+  const copyManagerEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(managerEmail);
+      setCopiedManagerEmail(true);
+      setTimeout(() => setCopiedManagerEmail(false), 2200);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
 
   return (
     <div className="space-y-14 py-10 pb-20">
@@ -144,6 +168,10 @@ export function PricingPage({
                 {annual ? "/ year ($8.25/mo)" : "/ month"}
               </span>
             </div>
+            <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[11px] text-slate-300 leading-relaxed">
+              <span className="font-mono font-semibold text-amber-300">Purchasing-Power Pricing (India):</span>{" "}
+              ₹999/mo or ₹6,999/yr early-access equivalent when Pro opens. Planned, not yet billable — join the waitlist to lock it in.
+            </div>
             <ul className="space-y-2.5 text-xs text-slate-300 pt-2">
               {[
                 "All 28 current challenges + Production Bridge playbooks + upcoming Lab Packs (coming soon)",
@@ -204,6 +232,25 @@ export function PricingPage({
           </button>
         </div>
       </div>
+
+      {/* Employer L&D reimbursement */}
+      <section className="max-w-4xl mx-auto rounded-xl border border-slate-800 bg-surface-1 p-5 sm:p-6 space-y-4">
+        <div className="space-y-1.5">
+          <h2 className="text-lg font-semibold text-slate-100">Have Your Company Pay for Glassbox</h2>
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Many engineering teams reimburse learning tools through an L&amp;D budget. Copy this short request, add your name, and send it to your manager. All 28 labs stay free while paid tiers are on the early-access waitlist.
+          </p>
+        </div>
+        <pre className="whitespace-pre-wrap rounded-lg border border-slate-800 bg-surface-0 p-3.5 text-xs text-slate-300 leading-relaxed font-sans">{managerEmail}</pre>
+        <button
+          type="button"
+          onClick={copyManagerEmail}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 px-3.5 py-2 text-xs font-medium transition"
+        >
+          {copiedManagerEmail ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          {copiedManagerEmail ? "Copied Manager Request Email" : "Copy Manager Request Email"}
+        </button>
+      </section>
 
       <div className="max-w-3xl mx-auto rounded-xl border border-slate-800 bg-surface-1 p-5 flex items-start gap-3 text-xs text-slate-400">
         <ShieldCheck className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />

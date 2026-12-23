@@ -314,8 +314,8 @@ export default function App() {
   );
 
   const handleRecordSolve = useCallback(
-    (problem: Problem, runtimeMs: number, hintsUsed: number): SolveOutcome => {
-      const outcome = recordSolve(progress, { problem, runtimeMs, hintsUsed });
+    (problem: Problem, runtimeMs: number, hintsUsed: number, expertSolve?: boolean): SolveOutcome => {
+      const outcome = recordSolve(progress, { problem, runtimeMs, hintsUsed, expertSolve });
       saveProgress(outcome.state);
       setProgress(outcome.state);
       queueCloudSync(outcome.state);
@@ -564,6 +564,7 @@ export default function App() {
             onToggleSound={handleToggleSound}
             onOpenCheckout={openCheckout}
             onOpenAuth={openAuth}
+            onUpdateProgress={handleUpdateProgress}
           />
         )}
         {route.view === "pricing" && (

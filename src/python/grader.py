@@ -3785,6 +3785,83 @@ GRADERS = {
 }
 
 
+def _build_fallback_telemetry(problem_id: str) -> Dict[str, Any] | None:
+    """Return live MicroTransformer telemetry even when starter/user code raises an error."""
+    try:
+        model: MicroTransformer | None = None
+        prompt: List[str] | None = None
+        target: str | None = None
+
+        if problem_id == "01":
+            model = load_model("residual-v1")
+            prompt = ["<bos>", "capital", "of", "France", "is"]
+            target = "Paris"
+        elif problem_id == "02":
+            model = load_model("logit-lens-v1")
+            prompt = ["<bos>", "The", "sky", "is"]
+            target = "blue"
+        elif problem_id == "03":
+            model = load_model("prev-token-v1")
+            prompt = ["<bos>", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+        elif problem_id in ("04", "07"):
+            model = load_model("ioi-micro-v1")
+            prompt = ["<bos>", "When", "Mary", "and", "John", "went", "to", "the", "store", "John", "gave", "a", "drink", "to"]
+            target = "Mary"
+        elif problem_id == "05":
+            model = load_model("induction-v1")
+            prompt = ["<bos>", "A", "B", "C", "D", "A", "B", "C", "D"]
+        elif problem_id == "06":
+            model = load_model("ablation-v1")
+            prompt, _, target = get_ablation_dataset("visible")
+        elif problem_id == "08":
+            model = load_pro_model("path-patch-v1")
+            prompt = ["<bos>", "When", "Mary", "and", "John", "went", "to", "store", "John", "gave", "to"]
+            target = "Mary"
+        elif problem_id == "09":
+            model = load_pro_model("circuit-prune-v1")
+            prompt, _, target, _ = get_circuit_prune_dataset("visible")
+        elif problem_id == "10":
+            model = load_model("linear-probe-v1")
+            prompts, _ = get_probe_dataset("train")
+            prompt = prompts[0]
+        elif problem_id == "13":
+            model = load_pro_model("sae-steer-v1")
+            pos_p, _, _ = get_steering_dataset("visible")
+            prompt = pos_p[0]
+        elif problem_id == "14":
+            model = load_model("safety-refusal-v1")
+            harmful, _ = get_refusal_dataset("train")
+            prompt = harmful[0]
+        elif problem_id == "15":
+            model = load_pro_model("backdoor-v1")
+            trig_p, _, _, _ = get_backdoor_dataset("visible")
+            prompt = trig_p[0]
+        elif problem_id == "16":
+            model = load_pro_model("prompt-inject-v1")
+            prompt, _, _, _ = get_prompt_inject_dataset("visible")
+
+        if model is None or prompt is None:
+            return None
+
+        _, cache = model.run_with_cache(prompt)
+        tel: Dict[str, Any] = {
+            "tokens": prompt,
+            "attention": _extract_attention(model, cache),
+            "logitLens": _extract_logit_lens(model, cache, target_token=target),
+        }
+        if problem_id == "01":
+            resid0 = cache["resid_post", 0][-1]
+            top_pairs = _ref_01(model, resid0, 6)
+            tel["attribution"] = {
+                "title": "Top-6 Unembedded Token Probabilities (France prompt)",
+                "kind": "bars",
+                "bars": [{"label": tok, "value": round(prob, 4)} for tok, prob in top_pairs],
+            }
+        return tel
+    except Exception:
+        return None
+
+
 def run_submission(problem_id: str, user_code: str, mode: str = "run") -> str:
     """Execute user_code against problem_id's deterministic grader and return JSON."""
     t0 = time.perf_counter()
@@ -3846,6 +3923,7 @@ def run_submission(problem_id: str, user_code: str, mode: str = "run") -> str:
         })
     except Exception:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        fallback_tel = _build_fallback_telemetry(problem_id)
         return json.dumps({
             "passed": False,
             "mode": mode,
@@ -3853,5 +3931,5 @@ def run_submission(problem_id: str, user_code: str, mode: str = "run") -> str:
             "stdout": stdout_buf.getvalue(),
             "error": traceback.format_exc(),
             "tests": [],
-            "telemetry": None,
+            "telemetry": fallback_tel,
         })
