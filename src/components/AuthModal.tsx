@@ -11,6 +11,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { trackEvent } from "../lib/telemetry";
 import {
   sendMagicLink,
   signInWithGitHub,
@@ -83,6 +84,10 @@ export function AuthModal({
     setGithubLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    trackEvent("auth_start", {
+      pagePath: window.location.pathname || "/",
+      metadata: { provider: "github", source: "modal", mode },
+    });
     const res = await signInWithGitHub();
     if (!res.ok) {
       setGithubLoading(false);
@@ -105,6 +110,13 @@ export function AuthModal({
     setSuccessMsg(null);
 
     try {
+      trackEvent("auth_start", {
+        pagePath: window.location.pathname || "/",
+        metadata: {
+          provider: mode === "magic" ? "magic_link" : mode === "signup" ? "email_signup" : "email_signin",
+          source: "modal",
+        },
+      });
       if (mode === "magic") {
         const res = await sendMagicLink(email);
         if (res.ok) {

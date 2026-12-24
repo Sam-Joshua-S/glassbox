@@ -80,7 +80,7 @@ function Terms({ onNavigate }: { onNavigate: (p: string) => void }) {
       </Section>
       <Section title="4. Accounts">
         <p>
-          An account is optional. If you create one (email magic link or password), you are responsible for keeping
+          An account is optional. If you create one (GitHub OAuth, email magic link, or password), you are responsible for keeping
           access to your email account secure and for activity under your account. You must provide accurate information
           and be legally able to enter into these terms, or have permission from a parent or guardian.
         </p>
