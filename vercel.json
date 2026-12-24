@@ -59,6 +59,18 @@
       "destination": "/refund/index.html"
     },
     {
+      "source": "/verify",
+      "destination": "/verify/index.html"
+    },
+    {
+      "source": "/compare/arena",
+      "destination": "/compare/arena/index.html"
+    },
+    {
+      "source": "/compare/neuronpedia",
+      "destination": "/compare/neuronpedia/index.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

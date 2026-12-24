@@ -34,8 +34,15 @@ const AuthModal = lazy(() =>
 const LegalPage = lazy(() =>
   import("./pages/LegalPage").then((m) => ({ default: m.LegalPage }))
 );
+const VerifyPage = lazy(() =>
+  import("./pages/VerifyPage").then((m) => ({ default: m.VerifyPage }))
+);
+const ComparePage = lazy(() =>
+  import("./pages/ComparePage").then((m) => ({ default: m.ComparePage }))
+);
 import { prewarmPyodideInBackground } from "./worker/usePyodideRunner";
 import type { LegalDoc } from "./pages/LegalPage";
+import type { CompareTarget } from "./pages/ComparePage";
 import { AppLink } from "./components/AppLink";
 import { AuthNavButton, type CloudSyncStatus } from "./components/AuthNavButton";
 import type { AuthModalMode } from "./components/AuthModal";
@@ -72,6 +79,8 @@ type RouteState =
   | { view: "profile" }
   | { view: "pricing" }
   | { view: "legal"; doc: LegalDoc }
+  | { view: "verify" }
+  | { view: "compare"; target: CompareTarget }
   | { view: "workbench"; problemId: string }
   | { view: "notfound"; path: string };
 
@@ -88,6 +97,9 @@ function parseRoute(pathname: string): RouteState {
   if (clean === "/terms") return { view: "legal", doc: "terms" };
   if (clean === "/privacy") return { view: "legal", doc: "privacy" };
   if (clean === "/refund") return { view: "legal", doc: "refund" };
+  if (clean === "/verify") return { view: "verify" };
+  if (clean === "/compare/arena") return { view: "compare", target: "arena" };
+  if (clean === "/compare/neuronpedia") return { view: "compare", target: "neuronpedia" };
   if (clean === "/workbench") return { view: "workbench", problemId: "01" };
   const match = clean.match(/^\/workbench\/([0-9a-zA-Z_-]+)$/);
   if (match) return { view: "workbench", problemId: match[1] };
@@ -161,6 +173,30 @@ function getRouteMeta(route: RouteState): {
       canonicalPath: "/refund",
     };
   }
+  if (route.view === "verify") {
+    return {
+      title: "Verify a Proof-of-Solve Receipt — Glassbox Workbench",
+      description:
+        "Check a Glassbox Workbench Proof-of-Solve receipt. Receipts are sealed with a SHA-256 digest in the browser, so edited links are flagged as invalid. No login required.",
+      canonicalPath: "/verify",
+    };
+  }
+  if (route.view === "compare") {
+    if (route.target === "arena") {
+      return {
+        title: "Glassbox Workbench vs. ARENA 3.0 — Honest Comparison",
+        description:
+          "An honest side-by-side comparison of ARENA 3.0 and Glassbox Workbench, the open-source browser Pyodide coding labs for mechanistic interpretability, and when to use each.",
+        canonicalPath: "/compare/arena",
+      };
+    }
+    return {
+      title: "Glassbox Workbench vs. Neuronpedia — Honest Comparison",
+      description:
+        "An honest side-by-side comparison of Neuronpedia and Glassbox Workbench, the open-source browser Pyodide coding labs for mechanistic interpretability, and how to use both together.",
+      canonicalPath: "/compare/neuronpedia",
+    };
+  }
   if (route.view === "workbench") {
     const p = getProblemById(route.problemId);
     if (p) {
@@ -228,8 +264,10 @@ export default function App() {
   const navigate = useCallback((path: string) => {
     const [pathnamePart, hashPart] = path.split("#");
     const targetUrl = hashPart ? `${pathnamePart}#${hashPart}` : pathnamePart;
-    if (window.location.pathname + window.location.hash !== targetUrl) {
+    if (window.location.pathname + window.location.search + window.location.hash !== targetUrl) {
       window.history.pushState({}, "", targetUrl);
+      // Let query-string readers (e.g. /verify?r=...) refresh without a reload.
+      window.dispatchEvent(new PopStateEvent("popstate"));
     }
     setRoute(parseRoute(pathnamePart));
     setMobileOpen(false);
@@ -619,6 +657,8 @@ export default function App() {
           />
         )}
         {route.view === "legal" && <LegalPage doc={route.doc} onNavigate={navigate} />}
+        {route.view === "verify" && <VerifyPage onNavigate={navigate} />}
+        {route.view === "compare" && <ComparePage target={route.target} onNavigate={navigate} />}
         {route.view === "notfound" && (
           <div className="py-20 max-w-xl mx-auto text-center space-y-5">
             <div className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-surface-1 px-3 py-1 text-xs font-mono text-slate-400">
@@ -670,6 +710,23 @@ export default function App() {
             <AppLink href="/profile" onNavigate={navigate} className="hover:text-slate-300 transition">
               Profile
             </AppLink>
+            <AppLink href="/verify" onNavigate={navigate} className="hover:text-slate-300 transition">
+              Verify Receipt
+            </AppLink>
+            <AppLink href="/compare/arena" onNavigate={navigate} className="hover:text-slate-300 transition">
+              vs. ARENA 3.0
+            </AppLink>
+            <AppLink href="/compare/neuronpedia" onNavigate={navigate} className="hover:text-slate-300 transition">
+              vs. Neuronpedia
+            </AppLink>
+            <a
+              href="https://github.com/Sam-Joshua-S/glassbox/blob/main/CONTRIBUTING.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-slate-300 transition"
+            >
+              Contribute a Lab
+            </a>
             <AppLink href="/pricing" onNavigate={navigate} className="hover:text-slate-300 transition">
               Pricing
             </AppLink>

@@ -36,6 +36,7 @@ import type { AuthSession } from "../lib/authClient";
 import type { CloudSyncStatus } from "../components/AuthNavButton";
 import type { AuthModalMode } from "../components/AuthModal";
 import { EarlyAccessCard } from "../components/EarlyAccessCard";
+import { SolvedProofList } from "../components/SolvedProofList";
 
 function BadgeIcon({ icon, unlocked }: { icon: Achievement["icon"]; unlocked: boolean }) {
   const cls = `h-4 w-4 ${unlocked ? "text-emerald-300" : "text-slate-600"}`;
@@ -488,6 +489,9 @@ export function ProfilePage({
           </div>
         </section>
       </div>
+
+      {/* Solved labs & verifiable receipts */}
+      <SolvedProofList progress={progress} onNavigate={onNavigate} />
 
       {/* Achievements Shelf */}
       <section className="rounded-2xl border border-slate-800 bg-surface-1 p-5 sm:p-6 space-y-4">

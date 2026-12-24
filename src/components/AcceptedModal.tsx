@@ -17,6 +17,8 @@ import {
 import { submitFeedback, submitSignup } from "../lib/supabase";
 import { getSessionId, trackEvent } from "../lib/telemetry";
 import { FREE_PLAYABLE_PROBLEMS, type Problem } from "../data/problems";
+import { ProofShareButtons } from "./ProofShareButtons";
+import type { ProofReceipt } from "../lib/proofOfSolve";
 
 const WAITLIST_JOINED_KEY = "glassbox_waitlist_joined_v1";
 import {
@@ -29,12 +31,14 @@ export function AcceptedModal({
   problem,
   outcome,
   runtimeMs,
+  proofReceipt = null,
   onClose,
   onNextProblem,
 }: {
   problem: Problem;
   outcome: SolveOutcome;
   runtimeMs: number;
+  proofReceipt?: ProofReceipt | null;
   onClose: () => void;
   onNextProblem: (id: string) => void;
 }) {
@@ -408,6 +412,21 @@ export function AcceptedModal({
               {signupStatus === "error" && signupError && (
                 <p className="text-[11px] text-rose-400">{signupError}</p>
               )}
+            </div>
+          )}
+
+          {/* Proof-of-Solve receipt */}
+          {proofReceipt && (
+            <div className="rounded-xl border border-sky-500/30 bg-sky-500/[0.05] px-3.5 py-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-sky-300">Proof-of-Solve receipt · verifiable, no login needed</span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {proofReceipt.passedTests}/{proofReceipt.totalTests} tests · sha256:{proofReceipt.codeHash}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <ProofShareButtons receipt={proofReceipt} size="xs" />
+              </div>
             </div>
           )}
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { CheckCircle2, Lock, Play, Search } from "lucide-react";
+import { CheckCircle2, GitPullRequest, Lock, Play, Search } from "lucide-react";
 import {
   FREE_PLAYABLE_PROBLEMS,
   PROBLEMS,
@@ -263,6 +263,25 @@ export function ProblemsPage({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Open-source contribution hook */}
+      <div className="rounded-xl border border-slate-800 bg-surface-1 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="text-sm font-semibold text-slate-100">Have a mechanistic interpretability technique worth practicing?</div>
+          <p className="text-xs text-slate-400">
+            Glassbox Workbench is open source (MIT). Add a new lab with a deterministic NumPy grader and visible + hidden tests through a GitHub pull request.
+          </p>
+        </div>
+        <a
+          href="https://github.com/Sam-Joshua-S/glassbox/blob/main/CONTRIBUTING.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-surface-2 hover:border-emerald-500/40 hover:text-emerald-300 text-slate-200 px-3.5 py-2 text-xs font-medium transition"
+        >
+          <GitPullRequest className="h-3.5 w-3.5" />
+          Contribute a Lab (GitHub PR)
+        </a>
       </div>
     </div>
   );

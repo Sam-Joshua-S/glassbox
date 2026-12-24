@@ -400,4 +400,54 @@ for (const lp of legalPages) {
   generated++;
 }
 
+// 7. Growth pages: /verify, /compare/arena, /compare/neuronpedia
+const growthPages = [
+  {
+    routePath: "/verify",
+    title: "Verify a Proof-of-Solve Receipt — Glassbox Workbench",
+    description:
+      "Check a Glassbox Workbench Proof-of-Solve receipt. Receipts are sealed with a SHA-256 digest in the browser, so edited links are flagged as invalid. No login required.",
+    heading: "Verify a Glassbox Workbench Proof-of-Solve receipt",
+    body: "When you solve a Glassbox Workbench lab, the browser creates a compact receipt with the lab, tests passed, runtime, Expert Mode or hints used, solve date, and a SHA-256 fingerprint of your solution code. The receipt is sealed with a verification digest and encoded into a /verify?r=... link, which anyone can open to check it. The digest shows the receipt was issued by Glassbox and not edited; it does not identify the solver.",
+  },
+  {
+    routePath: "/compare/arena",
+    title: "Glassbox Workbench vs. ARENA 3.0 — Honest Comparison",
+    description:
+      "An honest side-by-side comparison of ARENA 3.0 and Glassbox Workbench, the open-source browser Pyodide coding labs for mechanistic interpretability, and when to use each.",
+    heading: "Glassbox Workbench vs. ARENA 3.0",
+    body: "ARENA 3.0 is a deep curriculum built around real models and longer notebook exercises. Glassbox Workbench offers short, graded, browser-based coding drills on small deterministic NumPy models with no setup. They complement each other: use ARENA for in-depth study and Glassbox Workbench for quick active recall and warm-ups. Glassbox Workbench (glassbox-psi.vercel.app) is separate from other tools named Glassbox, such as the glassbox-mech circuit discovery toolkit.",
+  },
+  {
+    routePath: "/compare/neuronpedia",
+    title: "Glassbox Workbench vs. Neuronpedia — Honest Comparison",
+    description:
+      "An honest side-by-side comparison of Neuronpedia and Glassbox Workbench, the open-source browser Pyodide coding labs for mechanistic interpretability, and how to use both together.",
+    heading: "Glassbox Workbench vs. Neuronpedia",
+    body: "Neuronpedia is an open platform for browsing, searching, and annotating SAE features on real models. Glassbox Workbench is a practice platform where you implement interpretability methods yourself on small models and get graded. Learn the mechanics in Glassbox labs, then explore real features on Neuronpedia. Glassbox Workbench (glassbox-psi.vercel.app) is separate from other tools named Glassbox, such as the glassbox-mech circuit discovery toolkit.",
+  },
+];
+
+for (const gp of growthPages) {
+  renderRoute({
+    routePath: gp.routePath,
+    title: gp.title,
+    description: gp.description,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: gp.title,
+      description: gp.description,
+      url: baseUrl + gp.routePath,
+      isPartOf: { "@type": "WebSite", name: "Glassbox Workbench", url: baseUrl },
+    },
+    noscriptHtml: [
+      "        <h1>" + gp.heading + "</h1>",
+      "        <p>" + gp.body + "</p>",
+      '        <p><a href="/workbench/01">Try Lab #01</a> · <a href="/problems">All problems</a> · <a href="/verify">Verify a receipt</a> · <a href="/compare/arena">vs. ARENA 3.0</a> · <a href="/compare/neuronpedia">vs. Neuronpedia</a></p>',
+    ].join("\n"),
+  });
+  generated++;
+}
+
 console.log(`prerender-seo: generated ${generated} static per-route SEO HTML files in dist/`);

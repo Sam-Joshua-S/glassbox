@@ -283,6 +283,41 @@ export function GuidePage({ onNavigate }: { onNavigate: (path: string) => void }
         ))}
       </div>
 
+      {/* Honest comparisons */}
+      <section className="rounded-2xl border border-slate-800 bg-surface-1 p-5 space-y-3">
+        <h2 className="text-base font-bold text-slate-50">How Glassbox Workbench compares</h2>
+        <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+          Glassbox Workbench is an open-source browser coding lab for mechanistic interpretability, separate from other tools named Glassbox.
+          It works best alongside longer curricula and real-model feature explorers.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <AppLink
+            href="/compare/arena"
+            onNavigate={onNavigate}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-2 hover:border-emerald-500/40 hover:text-emerald-300 px-3 py-1.5 text-xs text-slate-200 transition"
+          >
+            Glassbox Workbench vs. ARENA 3.0
+            <ArrowRight className="h-3 w-3" />
+          </AppLink>
+          <AppLink
+            href="/compare/neuronpedia"
+            onNavigate={onNavigate}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-2 hover:border-emerald-500/40 hover:text-emerald-300 px-3 py-1.5 text-xs text-slate-200 transition"
+          >
+            Glassbox Workbench vs. Neuronpedia
+            <ArrowRight className="h-3 w-3" />
+          </AppLink>
+          <AppLink
+            href="/verify"
+            onNavigate={onNavigate}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-2 hover:border-emerald-500/40 hover:text-emerald-300 px-3 py-1.5 text-xs text-slate-200 transition"
+          >
+            Verify a Proof-of-Solve receipt
+            <ArrowRight className="h-3 w-3" />
+          </AppLink>
+        </div>
+      </section>
+
       {/* Real-World Production Bridge */}
       <ProductionBridgeSection onNavigate={onNavigate} />
     </div>

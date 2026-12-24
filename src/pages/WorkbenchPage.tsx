@@ -42,6 +42,8 @@ import { AcceptedModal } from "../components/AcceptedModal";
 import { trackEvent } from "../lib/telemetry";
 import { signInWithGitHub } from "../lib/authClient";
 import { buildSolveShareText, downloadSolveCardSvg } from "../lib/solveShare";
+import { ProofShareButtons, useProofReceipt } from "../components/ProofShareButtons";
+import { loadProofSnapshot, saveProofSnapshot, type CreateReceiptInput } from "../lib/proofOfSolve";
 import { toExpertStarter } from "../lib/expertMode";
 import { extractMetrics, REFERENCE_RUNTIME_MS } from "../lib/benchmark";
 import { getPredictionQuestion } from "../data/predictions";
@@ -505,6 +507,16 @@ function WorkbenchInner({
           },
         });
         playAcceptedChime(progress.soundEnabled);
+        const totalTests = res.tests.length;
+        saveProofSnapshot(problem.id, {
+          code,
+          passedTests: res.tests.filter((t) => t.passed).length,
+          totalTests,
+          runtimeMs: Math.round(res.runtime_ms * 10) / 10,
+          expertMode: Boolean(expertMode),
+          hintsUsed: hintsRevealed,
+          solvedAt: outcome.state.solved[problem.id]?.solvedAt ?? new Date().toISOString(),
+        });
         setAcceptedOutcome({ outcome, runtimeMs: Math.round(res.runtime_ms) });
       } else {
         onRecordAttempt(problem.id);
@@ -524,6 +536,42 @@ function WorkbenchInner({
   };
 
   const solvedRecord = progress.solved[problem.id];
+
+  // Proof-of-Solve receipt inputs: prefer the live accepted result, then the stored
+  // snapshot from the accepting submission, then the saved draft (legacy solves).
+  const proofSnapshot = isSolved || (result?.passed ?? false) ? loadProofSnapshot(problem.id) : null;
+  const proofResultPassed = Boolean(result && result.passed && !result.error && result.mode === "submit" && result.tests.length > 0);
+  const proofInput: CreateReceiptInput | null = (() => {
+    if (proofResultPassed && result) {
+      return {
+        problemId: problem.id,
+        problemTitle: problem.title,
+        code,
+        passedTests: result.tests.filter((t) => t.passed).length,
+        totalTests: result.tests.length,
+        runtimeMs: result.runtime_ms,
+        expertMode: Boolean(solvedRecord?.expertSolve ?? expertMode),
+        hintsUsed: hintsRevealed,
+        solvedAt: solvedRecord?.solvedAt ?? new Date().toISOString(),
+      };
+    }
+    if (!solvedRecord) return null;
+    if (proofSnapshot) {
+      return {
+        problemId: problem.id,
+        problemTitle: problem.title,
+        code: proofSnapshot.code,
+        passedTests: proofSnapshot.passedTests,
+        totalTests: proofSnapshot.totalTests,
+        runtimeMs: proofSnapshot.runtimeMs || solvedRecord.bestRuntimeMs,
+        expertMode: Boolean(proofSnapshot.expertMode),
+        hintsUsed: proofSnapshot.hintsUsed,
+        solvedAt: proofSnapshot.solvedAt || solvedRecord.solvedAt,
+      };
+    }
+    return null;
+  })();
+  const proofReceipt = useProofReceipt(proofInput);
   const shareRuntimeMs = result?.runtime_ms ?? solvedRecord?.bestRuntimeMs ?? 0;
   const shareHintsUsed = result ? hintsRevealed : (solvedRecord?.hintsUsed ?? hintsRevealed);
   const shareUnaided = shareHintsUsed === 0 && !showRef;
@@ -766,6 +814,7 @@ function WorkbenchInner({
                 <Download className="h-3.5 w-3.5" />
                 SVG Card
               </button>
+              {proofReceipt && <ProofShareButtons receipt={proofReceipt} />}
             </div>
           )}
 
@@ -1399,6 +1448,7 @@ function WorkbenchInner({
                           <Download className="h-3.5 w-3.5" />
                           Download Solve Card (SVG)
                         </button>
+                        {proofReceipt && <ProofShareButtons receipt={proofReceipt} size="xs" />}
                       </div>
                     </div>
                   )}
@@ -1490,6 +1540,7 @@ function WorkbenchInner({
           problem={problem}
           outcome={acceptedOutcome.outcome}
           runtimeMs={acceptedOutcome.runtimeMs}
+          proofReceipt={proofReceipt}
           onClose={() => setAcceptedOutcome(null)}
           onNextProblem={(nextId) => {
             setAcceptedOutcome(null);
