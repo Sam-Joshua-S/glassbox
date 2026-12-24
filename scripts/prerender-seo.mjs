@@ -403,6 +403,14 @@ for (const lp of legalPages) {
 // 7. Growth pages: /verify, /compare/arena, /compare/neuronpedia
 const growthPages = [
   {
+    routePath: "/profile",
+    title: "Researcher Profile, Streaks & Mastery — Glassbox",
+    description:
+      "Track your Glassbox researcher rank, XP progression, daily streak, cloud sync status, 28-day activity heatmap, and interpretability achievements.",
+    heading: "Glassbox Researcher Profile",
+    body: "Your local progress: researcher rank, XP, daily streak, solved labs with shareable Proof-of-Solve receipts, track mastery, and achievements.",
+  },
+  {
     routePath: "/verify",
     title: "Verify a Proof-of-Solve Receipt — Glassbox Workbench",
     description:

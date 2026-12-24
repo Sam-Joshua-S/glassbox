@@ -59,6 +59,10 @@
       "destination": "/refund/index.html"
     },
     {
+      "source": "/profile",
+      "destination": "/index.html"
+    },
+    {
       "source": "/verify",
       "destination": "/verify/index.html"
     },
