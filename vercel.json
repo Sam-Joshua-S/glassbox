@@ -60,7 +60,7 @@
     },
     {
       "source": "/profile",
-      "destination": "/index.html"
+      "destination": "/profile/index.html"
     },
     {
       "source": "/verify",

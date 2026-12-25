@@ -49,6 +49,14 @@ import { extractMetrics, REFERENCE_RUNTIME_MS } from "../lib/benchmark";
 import { getPredictionQuestion } from "../data/predictions";
 import { PredictBeforeRunCard, type PredictionConfidence } from "../components/PredictBeforeRunCard";
 
+function getSameTrackGuestLab(problem: Problem): ProblemIndexEntry {
+  const inTrack = FREE_PLAYABLE_PROBLEMS.filter((p) => p.track === problem.track);
+  const prior = inTrack.filter((p) => p.id < problem.id);
+  if (prior.length > 0) return prior[prior.length - 1];
+  if (inTrack.length > 0) return inTrack[0];
+  return FREE_PLAYABLE_PROBLEMS[0];
+}
+
 function AccountUnlockGate({
   problem,
   onNavigate,
@@ -60,13 +68,19 @@ function AccountUnlockGate({
 }) {
   const [githubLoading, setGithubLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const guestFallback = getSameTrackGuestLab(problem);
 
   useEffect(() => {
     trackEvent("pro_gate_hit", {
       pagePath: `/workbench/${problem.id}`,
       problemId: problem.id,
+      metadata: {
+        track: problem.track,
+        difficulty: problem.difficulty,
+        fallback_id: guestFallback.id,
+      },
     });
-  }, [problem.id]);
+  }, [problem.id, problem.track, problem.difficulty, guestFallback.id]);
 
   useEffect(() => {
     const onPageShow = (e: PageTransitionEvent) => {
@@ -92,11 +106,21 @@ function AccountUnlockGate({
     }
   };
 
+  const handleEmailAuth = () => {
+    trackEvent("auth_start", {
+      pagePath: `/workbench/${problem.id}`,
+      problemId: problem.id,
+      metadata: { provider: "email", source: "gate" },
+    });
+    onOpenAuth?.("signup");
+  };
+
   const starterPreview = (problem.starterCode || "")
     .trim()
     .split("\n")
     .slice(0, 14)
     .join("\n");
+  const firstExample = problem.examples && problem.examples.length > 0 ? problem.examples[0] : null;
 
   return (
     <div className="py-10 max-w-2xl mx-auto">
@@ -113,13 +137,70 @@ function AccountUnlockGate({
 
         <h1 className="text-2xl font-bold text-slate-50">{problem.title}</h1>
 
-        <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
-          {problem.description.split("\n\n")[0]}
-        </p>
+        <div className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+          {problem.description}
+        </div>
 
-        {problem.concept && (
-          <div className="inline-flex items-center gap-2 rounded-md border border-slate-800 bg-surface-0 px-3 py-1 text-xs font-mono text-slate-300">
-            <span className="text-slate-500">Concept:</span> {problem.concept}
+        {problem.signature && (
+          <div className="rounded-lg border border-slate-800 bg-surface-0 px-3.5 py-2.5 font-mono text-xs text-sky-300 overflow-x-auto">
+            {problem.signature}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {problem.concept && (
+            <div className="inline-flex items-center gap-2 rounded-md border border-slate-800 bg-surface-0 px-3 py-1 text-xs font-mono text-slate-300">
+              <span className="text-slate-500">Concept:</span> {problem.concept}
+            </div>
+          )}
+        </div>
+
+        {problem.modelCard && (
+          <div className="rounded-lg border border-slate-800 bg-surface-0 p-3.5 space-y-2">
+            <div className="flex items-center justify-between text-xs font-mono">
+              <span className="text-slate-400">MICRO-TRANSFORMER</span>
+              <span className="text-emerald-300">{problem.modelCard.name}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-2 text-center font-mono text-xs">
+              <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                <div className="text-[10px] text-slate-500">LAYERS</div>
+                <div className="text-slate-200">{problem.modelCard.nLayers}</div>
+              </div>
+              <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                <div className="text-[10px] text-slate-500">HEADS</div>
+                <div className="text-slate-200">{problem.modelCard.nHeads}</div>
+              </div>
+              <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                <div className="text-[10px] text-slate-500">D_MODEL</div>
+                <div className="text-slate-200">{problem.modelCard.dModel}</div>
+              </div>
+              <div className="rounded bg-surface-1 py-1.5 border border-slate-800/80">
+                <div className="text-[10px] text-slate-500">VOCAB</div>
+                <div className="text-slate-200">{problem.modelCard.vocabSize}</div>
+              </div>
+            </div>
+            <div className="text-[11px] font-mono text-slate-400 truncate">
+              Prompt: <span className="text-slate-200">{problem.modelCard.samplePrompt}</span>
+            </div>
+          </div>
+        )}
+
+        {firstExample && (
+          <div className="rounded-lg border border-slate-800 bg-surface-0 p-3 space-y-1.5 text-xs font-mono">
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">Example</div>
+            <div>
+              <span className="text-slate-500">In: </span>
+              <span className="text-slate-200">{firstExample.input}</span>
+            </div>
+            <div>
+              <span className="text-slate-500">Out: </span>
+              <span className="text-emerald-300">{firstExample.output}</span>
+            </div>
+            {firstExample.explanation && (
+              <p className="text-slate-400 font-sans pt-0.5 leading-relaxed">
+                {firstExample.explanation}
+              </p>
+            )}
           </div>
         )}
 
@@ -173,25 +254,39 @@ function AccountUnlockGate({
           </button>
           <button
             type="button"
-            onClick={() => onOpenAuth?.("signup")}
+            onClick={handleEmailAuth}
             className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-4 py-2.5 text-sm transition"
           >
             Use Email / Magic Link
           </button>
-          <AppLink
-            href="/workbench/01"
-            onNavigate={onNavigate}
-            className="rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 text-slate-100 font-medium px-4 py-2.5 text-sm transition"
-          >
-            Try Guest-Free Lab #01
-          </AppLink>
-          <AppLink
-            href="/problems"
-            onNavigate={onNavigate}
-            className="text-xs font-mono text-slate-400 hover:text-slate-200 px-2"
-          >
-            ← All {PROBLEMS.length} Problems
-          </AppLink>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+          <div className="space-y-0.5">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+              Want to code right now without signing in?
+            </div>
+            <div className="text-xs text-slate-300">
+              Try the instant guest-free <span className="text-emerald-300 font-medium">{guestFallback.track}</span> lab:{" "}
+              <span className="text-slate-100 font-medium">#{guestFallback.id} {guestFallback.title}</span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <AppLink
+              href={`/workbench/${guestFallback.id}`}
+              onNavigate={onNavigate}
+              className="rounded-lg border border-slate-700 bg-surface-2 hover:bg-surface-3 text-slate-100 font-medium px-3.5 py-2 text-xs transition"
+            >
+              Run Free Lab #{guestFallback.id} →
+            </AppLink>
+            <AppLink
+              href="/problems"
+              onNavigate={onNavigate}
+              className="text-xs font-mono text-slate-400 hover:text-slate-200"
+            >
+              All {PROBLEMS.length} Labs
+            </AppLink>
+          </div>
         </div>
       </div>
     </div>
