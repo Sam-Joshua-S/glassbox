@@ -12,7 +12,8 @@ export type TelemetryEventName =
   | "expert_mode_toggle"
   | "prediction_answered"
   | "pyodide_ready"
-  | "auth_start";
+  | "auth_start"
+  | "reference_demo_run";
 
 const SESSION_KEY = "glassbox_session_v1";
 const ATTRIBUTION_KEY = "glassbox_attribution_v1";

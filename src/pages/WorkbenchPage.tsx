@@ -48,6 +48,7 @@ import { toExpertStarter } from "../lib/expertMode";
 import { extractMetrics, REFERENCE_RUNTIME_MS } from "../lib/benchmark";
 import { getPredictionQuestion } from "../data/predictions";
 import { PredictBeforeRunCard, type PredictionConfidence } from "../components/PredictBeforeRunCard";
+import { GuestReferenceDemo } from "../components/GuestReferenceDemo";
 
 function getSameTrackGuestLab(problem: Problem): ProblemIndexEntry {
   const inTrack = FREE_PLAYABLE_PROBLEMS.filter((p) => p.track === problem.track);
@@ -136,6 +137,9 @@ function AccountUnlockGate({
         </div>
 
         <h1 className="text-2xl font-bold text-slate-50">{problem.title}</h1>
+
+        <GuestReferenceDemo problem={problem} />
+
 
         <div className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
           {problem.description}
