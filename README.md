@@ -23,7 +23,13 @@ Glassbox is a LeetCode-style browser workbench for learning mechanistic interpre
   - **4 End-to-End Job Playbooks** covering production model auditing, circuit tracing, concept erasure, and safety evaluation on Gemma 3, Llama 3, and Qwen.
   - **8 Field Guide Deep Dives** covering Modules 6 & 7 with exact equations, failure modes, and primary paper citations.
 
-- **Access model**: 15 challenges are playable instantly as a guest (at least 1 in every track: #01–#07, #10, #14, #17–#20, #21, #25). The 13 advanced challenges (#08, #09, #11–#13, #15, #16, #22–#24, #26–#28) unlock for free by signing in with email; progress syncs to the cloud for signed-in users and guest progress is kept in `localStorage`.
+- **Practice & verification (v2.1)**:
+  - **Expert Mode**: minimal starter code, hidden editorial, and collapsed hints.
+  - **Predict Before Running**: confidence check before running on 10 flagship labs, with a Calibration Score on your profile.
+  - **Weekly Challenge + Benchmarks**: weekly featured lab and runtime/metric comparison against the reference solution.
+  - **Proof-of-Solve receipts** (`/verify`): shareable solve receipts for completed labs.
+
+- **Access model**: 15 challenges are playable instantly as a guest (at least 1 in every track: #01–#07, #10, #14, #17–#20, #21, #25). The 13 advanced challenges (#08, #09, #11–#13, #15, #16, #22–#24, #26–#28) unlock for free with 1-click GitHub sign-in or email; progress syncs to the cloud for signed-in users and guest progress is kept in `localStorage`.
 
 ## Companion Notebooks
 
@@ -52,7 +58,7 @@ The workbench renders telemetry from each run in tabs below the editor:
 - **Python runtime**: [Pyodide](https://pyodide.org/) v0.26.4 with NumPy, loaded from a CDN and run inside a **Web Worker** so long-running code does not freeze the UI.
 - **Model library**: `src/python/glassbox.py` defines deterministic micro-transformers, toy superposition models, pretrained SAEs, cross-layer transcoders, and Module 6/7 auditing suites with hook points and an activation cache.
 - **Grader**: `src/python/grader.py` runs each submission against visible tests ("Run") and additional hidden tests ("Submit") and returns telemetry for the visualizers.
-- **Accounts & progress**: Supabase Auth (email magic link or password) and a per-user progress table protected by row-level security. The browser only uses Supabase's public publishable key.
+- **Accounts & progress**: Supabase Auth (GitHub OAuth, email magic link, or password) and a per-user progress table protected by row-level security. The browser only uses Supabase's public publishable key.
 - **Hosting**: static build deployed to Vercel (`vercel.json` handles SPA rewrites, caching and security headers).
 
 ```
